@@ -188,7 +188,20 @@ export const StorageService = {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.MEASUREMENTS);
       if (saved) {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            height: Number(parsed.height) > 0 ? Number(parsed.height) : DEFAULT_MEASUREMENTS.height,
+            chest: Number(parsed.chest) > 0 ? Number(parsed.chest) : DEFAULT_MEASUREMENTS.chest,
+            waist: Number(parsed.waist) > 0 ? Number(parsed.waist) : DEFAULT_MEASUREMENTS.waist,
+            hips: Number(parsed.hips) > 0 ? Number(parsed.hips) : DEFAULT_MEASUREMENTS.hips,
+            shoulderWidth: Number(parsed.shoulderWidth) > 0 ? Number(parsed.shoulderWidth) : DEFAULT_MEASUREMENTS.shoulderWidth,
+            armLength: Number(parsed.armLength) > 0 ? Number(parsed.armLength) : DEFAULT_MEASUREMENTS.armLength,
+            inseam: Number(parsed.inseam) > 0 ? Number(parsed.inseam) : DEFAULT_MEASUREMENTS.inseam,
+            unit: parsed.unit === 'in' ? 'in' : 'cm',
+            updatedAt: parsed.updatedAt || new Date().toISOString(),
+          };
+        }
       }
     } catch (e) {
       console.warn('Failed to parse saved measurements, using defaults', e);
@@ -249,6 +262,19 @@ export const StorageService = {
     const updated = garments.filter((g) => g.id !== id);
     this.saveGarments(updated);
     deleteModelFileFromIndexedDB(id);
+
+    // If active garment was deleted, point to remaining or clear
+    if (this.getActiveGarmentId() === id) {
+      if (updated.length > 0) {
+        this.setActiveGarmentId(updated[0].id);
+      } else {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.ACTIVE_GARMENT_ID);
+        } catch {
+          // ignore
+        }
+      }
+    }
   },
 
   getHistory(): HistoryEntry[] {
@@ -264,26 +290,24 @@ export const StorageService = {
     return [];
   },
 
+  saveHistory(history: HistoryEntry[]): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(history.slice(0, 50)));
+    } catch (e) {
+      console.error('Failed to save history:', e);
+    }
+  },
+
   addHistoryEntry(entry: HistoryEntry): void {
     const history = this.getHistory();
     const updated = [entry, ...history];
-    // Keep last 40 entries
-    const capped = updated.slice(0, 40);
-    try {
-      localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(capped));
-    } catch (e) {
-      console.error('Failed to save history entry:', e);
-    }
+    this.saveHistory(updated);
   },
 
   deleteHistoryEntry(id: string): void {
     const history = this.getHistory();
     const updated = history.filter((h) => h.id !== id);
-    try {
-      localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updated));
-    } catch (e) {
-      console.error('Failed to delete history entry:', e);
-    }
+    this.saveHistory(updated);
   },
 
   clearHistory(): void {

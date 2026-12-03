@@ -19,6 +19,9 @@ import {
   ChevronDown,
 } from 'lucide-react';
 
+import { TrackingStatus } from '../../services/poseDetection';
+
+// Props
 interface MirrorTabProps {
   garments: GarmentItem[];
   activeGarment: GarmentItem | null;
@@ -44,6 +47,8 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
   const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isCameraStarting, setIsCameraStarting] = useState<boolean>(false);
+  const [trackingStatus, setTrackingStatus] = useState<TrackingStatus>('camera_off');
+  const [trackingConfidence, setTrackingConfidence] = useState<number>(0);
 
   // Visual Controls
   const [viewAngle, setViewAngle] = useState<'front' | 'three_quarter' | 'side' | 'full'>('front');

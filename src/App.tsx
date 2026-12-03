@@ -70,16 +70,34 @@ export default function App() {
     const updated = [saved, ...garments.filter((g) => g.id !== saved.id)];
     setGarments(updated);
     setSelectedGarment(saved);
+    StorageService.setActiveGarmentId(saved.id);
   };
 
   const handleGarmentUpdated = (updatedItem: GarmentItem) => {
     const updated = garments.map((g) => (g.id === updatedItem.id ? updatedItem : g));
     setGarments(updated);
     setSelectedGarment(updatedItem);
+    StorageService.saveGarments(updated);
+  };
+
+  const handleGarmentsUpdated = (updated: GarmentItem[]) => {
+    setGarments(updated);
+    if (selectedGarment && !updated.some((g) => g.id === selectedGarment.id)) {
+      const nextActive = updated.length > 0 ? updated[0] : null;
+      setSelectedGarment(nextActive);
+      if (nextActive) {
+        StorageService.setActiveGarmentId(nextActive.id);
+      }
+    }
   };
 
   const handleHistoryLogged = (entry: HistoryEntry) => {
     setHistory((prev) => [entry, ...prev]);
+  };
+
+  const handleHistoryUpdated = (updated: HistoryEntry[]) => {
+    setHistory(updated);
+    StorageService.saveHistory(updated);
   };
 
   const handleResetAllData = () => {
@@ -125,7 +143,7 @@ export default function App() {
             </div>
 
             {/* Persistent Primary Navigation Tabs */}
-            <nav className="hidden lg:flex items-center p-1 rounded-2xl bg-stone-200/60 border border-stone-300/80 text-xs">
+            <nav className="hidden lg:flex items-center p-1 rounded-2xl bg-stone-200/50 border border-stone-300/70 text-xs">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
@@ -136,13 +154,13 @@ export default function App() {
                     onClick={() => setActiveTab(item.id)}
                     className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl font-medium transition-all ${
                       isActive
-                        ? 'bg-white text-stone-950 font-semibold shadow-xs'
-                        : 'text-stone-600 hover:text-stone-900 hover:bg-white/40'
+                        ? 'bg-stone-900 text-white font-semibold shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900 hover:bg-stone-100/60'
                     }`}
                   >
                     <Icon
                       className={`w-3.5 h-3.5 ${
-                        isActive ? (item.id === 'mirror' ? 'text-indigo-600' : 'text-stone-900') : 'text-stone-500'
+                        isActive ? 'text-white' : 'text-stone-400'
                       }`}
                     />
                     <span>{item.label}</span>
@@ -152,21 +170,21 @@ export default function App() {
             </nav>
 
             {/* Utilities: Guide & Reset */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowGuide(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300 hover:border-stone-400 bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 transition-colors shadow-xs"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-300/80 hover:border-stone-400 bg-white text-xs font-medium text-stone-700 hover:bg-stone-50 transition-colors shadow-xs"
                 title="Product Vision & 5-Step Guide"
               >
                 <HelpCircle className="w-3.5 h-3.5 text-stone-500" />
-                <span className="hidden sm:inline">Product Guide</span>
+                <span className="hidden sm:inline">Atelier Guide</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowResetConfirm(true)}
-                className="p-2 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors"
+                className="p-2 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors border border-transparent hover:border-stone-200"
                 title="Reset Application Data"
                 aria-label="Reset Application Data"
               >
@@ -230,8 +248,8 @@ export default function App() {
               handleSelectGarment(garment);
               setActiveTab('mirror');
             }}
-            onGarmentsUpdated={(updated) => setGarments(updated)}
-            onHistoryUpdated={(updated) => setHistory(updated)}
+            onGarmentsUpdated={handleGarmentsUpdated}
+            onHistoryUpdated={handleHistoryUpdated}
           />
         )}
 

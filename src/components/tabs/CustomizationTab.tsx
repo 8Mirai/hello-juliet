@@ -109,6 +109,17 @@ export const CustomizationTab: React.FC<CustomizationTabProps> = ({
     }
   };
 
+  const handlePreviewInMirror = () => {
+    if (!activeGarment) return;
+    StorageService.updateGarmentColor(activeGarment.id, currentColor);
+    const updated: GarmentItem = {
+      ...activeGarment,
+      currentColor,
+    };
+    onGarmentUpdated(updated);
+    onNavigateToMirror(updated);
+  };
+
   const handleSaveColor = () => {
     if (!activeGarment) return;
     StorageService.updateGarmentColor(activeGarment.id, currentColor);
@@ -258,42 +269,133 @@ export const CustomizationTab: React.FC<CustomizationTabProps> = ({
               </button>
             </div>
 
-            {/* Color Swatch Grid */}
-            <div className="grid grid-cols-4 sm:grid-cols-6 gap-3">
-              {CURATED_PALETTE.map((swatch) => {
-                const isSelected = currentColor.hex.toLowerCase() === swatch.hex.toLowerCase();
-                return (
-                  <button
-                    key={swatch.hex}
-                    type="button"
-                    onClick={() => handleSelectSwatch(swatch)}
-                    className={`group relative flex flex-col items-center gap-1.5 p-1 rounded-xl transition-all ${
-                      isSelected
-                        ? 'ring-2 ring-stone-900 ring-offset-2 scale-105'
-                        : 'hover:scale-105 opacity-90 hover:opacity-100'
-                    }`}
-                    title={swatch.name}
-                  >
-                    <div
-                      className="w-10 h-10 rounded-xl border border-stone-200 shadow-xs flex items-center justify-center transition-transform"
-                      style={{ backgroundColor: swatch.hex }}
-                    >
-                      {isSelected && (
-                        <Check
-                          className={`w-4 h-4 ${
-                            swatch.hex === '#F8F7F4' || swatch.hex === '#C2A68C'
-                              ? 'text-stone-900'
-                              : 'text-white'
-                          }`}
-                        />
-                      )}
-                    </div>
-                    <span className="text-[10px] text-stone-600 line-clamp-1 text-center font-medium">
-                      {swatch.name.split(' ')[0]}
-                    </span>
-                  </button>
-                );
-              })}
+            {/* Categorized Seasonal Palettes */}
+            <div className="space-y-3">
+              <div>
+                <p className="text-[10px] font-mono uppercase tracking-wider text-stone-400 mb-1.5">
+                  Atelier Neutrals
+                </p>
+                <div className="grid grid-cols-4 gap-2.5">
+                  {CURATED_PALETTE.slice(0, 4).map((swatch) => {
+                    const isSelected = currentColor.hex.toLowerCase() === swatch.hex.toLowerCase();
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        onClick={() => handleSelectSwatch(swatch)}
+                        className={`group flex items-center gap-2 p-1.5 rounded-xl border transition-all ${
+                          isSelected
+                            ? 'border-stone-900 bg-stone-50 ring-1 ring-stone-900'
+                            : 'border-stone-200 hover:border-stone-300 bg-white'
+                        }`}
+                        title={swatch.name}
+                      >
+                        <div
+                          className="w-6 h-6 rounded-lg border border-stone-300 shadow-2xs shrink-0 flex items-center justify-center"
+                          style={{ backgroundColor: swatch.hex }}
+                        >
+                          {isSelected && (
+                            <Check
+                              className={`w-3.5 h-3.5 ${
+                                swatch.hex === '#F8F7F4' || swatch.hex === '#C2A68C'
+                                  ? 'text-stone-900'
+                                  : 'text-white'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <span className="text-[11px] text-stone-800 font-medium truncate">
+                          {swatch.name.split(' ')[0]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-mono uppercase tracking-wider text-stone-400 mb-1.5">
+                  Sartorial Darks
+                </p>
+                <div className="grid grid-cols-4 gap-2.5">
+                  {CURATED_PALETTE.slice(4, 8).map((swatch) => {
+                    const isSelected = currentColor.hex.toLowerCase() === swatch.hex.toLowerCase();
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        onClick={() => handleSelectSwatch(swatch)}
+                        className={`group flex items-center gap-2 p-1.5 rounded-xl border transition-all ${
+                          isSelected
+                            ? 'border-stone-900 bg-stone-50 ring-1 ring-stone-900'
+                            : 'border-stone-200 hover:border-stone-300 bg-white'
+                        }`}
+                        title={swatch.name}
+                      >
+                        <div
+                          className="w-6 h-6 rounded-lg border border-stone-300 shadow-2xs shrink-0 flex items-center justify-center"
+                          style={{ backgroundColor: swatch.hex }}
+                        >
+                          {isSelected && (
+                            <Check
+                              className={`w-3.5 h-3.5 ${
+                                swatch.hex === '#F8F7F4' || swatch.hex === '#C2A68C'
+                                  ? 'text-stone-900'
+                                  : 'text-white'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <span className="text-[11px] text-stone-800 font-medium truncate">
+                          {swatch.name.split(' ')[0]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-mono uppercase tracking-wider text-stone-400 mb-1.5">
+                  Editorial Accents
+                </p>
+                <div className="grid grid-cols-4 gap-2.5">
+                  {CURATED_PALETTE.slice(8, 12).map((swatch) => {
+                    const isSelected = currentColor.hex.toLowerCase() === swatch.hex.toLowerCase();
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        onClick={() => handleSelectSwatch(swatch)}
+                        className={`group flex items-center gap-2 p-1.5 rounded-xl border transition-all ${
+                          isSelected
+                            ? 'border-stone-900 bg-stone-50 ring-1 ring-stone-900'
+                            : 'border-stone-200 hover:border-stone-300 bg-white'
+                        }`}
+                        title={swatch.name}
+                      >
+                        <div
+                          className="w-6 h-6 rounded-lg border border-stone-300 shadow-2xs shrink-0 flex items-center justify-center"
+                          style={{ backgroundColor: swatch.hex }}
+                        >
+                          {isSelected && (
+                            <Check
+                              className={`w-3.5 h-3.5 ${
+                                swatch.hex === '#F8F7F4' || swatch.hex === '#C2A68C'
+                                  ? 'text-stone-900'
+                                  : 'text-white'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <span className="text-[11px] text-stone-800 font-medium truncate">
+                          {swatch.name.split(' ')[0]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Custom Hex Picker */}

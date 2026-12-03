@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GarmentColor, GarmentItem } from '../../types';
+import { getModelFileFromIndexedDB } from '../../services/storage';
 import {
   buildProceduralBlazer,
   buildProceduralDress,
@@ -12,6 +13,21 @@ import {
   updateGarmentMaterialInGroup,
 } from './proceduralGarments';
 import { RotateCcw, Compass, Eye, AlertCircle, RefreshCw } from 'lucide-react';
+
+function disposeHierarchy(obj: THREE.Object3D) {
+  obj.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    }
+  });
+}
 
 interface GarmentViewer3DProps {
   garment: GarmentItem | null;
@@ -233,12 +249,14 @@ export const GarmentViewer3D: React.FC<GarmentViewer3DProps> = ({
     const scene = sceneRef.current;
     if (!scene) return;
 
+    let isCancelled = false;
     setLoading(true);
     setLoadError(null);
 
-    // Remove existing garment group if any
+    // Cleanly dispose and remove existing garment group
     if (currentGarmentGroupRef.current) {
       scene.remove(currentGarmentGroupRef.current);
+      disposeHierarchy(currentGarmentGroupRef.current);
       currentGarmentGroupRef.current = null;
     }
 
@@ -248,54 +266,60 @@ export const GarmentViewer3D: React.FC<GarmentViewer3DProps> = ({
       finish: 'matte',
     };
 
-    // Case 1: Custom file URL (uploaded glTF or GLB)
-    const fileSource = customFileUrl || (garment?.modelType === 'user_gltf' ? garment.userModelDataUrl : null);
+    const setupImportedScene = (model: THREE.Group) => {
+      if (isCancelled) return;
+      model.name = 'user_imported_garment';
 
-    if (fileSource) {
+      // Center & normalize scale of imported model
+      const bbox = new THREE.Box3().setFromObject(model);
+      const size = bbox.getSize(new THREE.Vector3());
+      const center = bbox.getCenter(new THREE.Vector3());
+
+      const maxDim = Math.max(size.x, size.y, size.z);
+      const targetScale = 1.5 / (maxDim || 1);
+      model.scale.setScalar(targetScale);
+
+      // Shift center to (0, 0, 0)
+      model.position.x = -center.x * targetScale;
+      model.position.y = -center.y * targetScale;
+      model.position.z = -center.z * targetScale;
+
+      // Enable shadows and apply color if requested
+      model.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+          if (wireframe && child.material) {
+            child.material.wireframe = true;
+          }
+        }
+      });
+
+      const rootGroup = new THREE.Group();
+      rootGroup.add(model);
+      scene.add(rootGroup);
+      currentGarmentGroupRef.current = rootGroup;
+
+      // Apply initial color customization to imported model meshes
+      updateGarmentMaterialInGroup(rootGroup, colorToApply);
+
+      setLoading(false);
+      if (rendererRef.current && cameraRef.current) {
+        rendererRef.current.render(scene, cameraRef.current);
+      }
+    };
+
+    // Case 1: Custom file URL (e.g. during upload preview)
+    if (customFileUrl) {
       const loader = new GLTFLoader();
       loader.load(
-        fileSource,
+        customFileUrl,
         (gltf) => {
-          const model = gltf.scene;
-          model.name = 'user_imported_garment';
-
-          // Center & normalize scale of imported model
-          const bbox = new THREE.Box3().setFromObject(model);
-          const size = bbox.getSize(new THREE.Vector3());
-          const center = bbox.getCenter(new THREE.Vector3());
-
-          const maxDim = Math.max(size.x, size.y, size.z);
-          const targetScale = 1.5 / (maxDim || 1);
-          model.scale.setScalar(targetScale);
-
-          // Shift center to (0, 0, 0)
-          model.position.x = -center.x * targetScale;
-          model.position.y = -center.y * targetScale;
-          model.position.z = -center.z * targetScale;
-
-          // Enable shadows and apply color if requested
-          model.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.castShadow = true;
-              child.receiveShadow = true;
-              if (wireframe && child.material) {
-                child.material.wireframe = true;
-              }
-            }
-          });
-
-          const rootGroup = new THREE.Group();
-          rootGroup.add(model);
-          scene.add(rootGroup);
-          currentGarmentGroupRef.current = rootGroup;
-
-          // Apply initial color customization to imported model meshes
-          updateGarmentMaterialInGroup(rootGroup, colorToApply);
-
-          setLoading(false);
+          setupImportedScene(gltf.scene);
         },
         undefined,
         (error) => {
+          if (isCancelled) return;
           console.error('Error loading 3D GLTF model:', error);
           setLoadError(
             'Unable to parse the 3D file. Ensure it is a valid .glb or .gltf model with standard meshes and textures.'
@@ -303,7 +327,57 @@ export const GarmentViewer3D: React.FC<GarmentViewer3DProps> = ({
           setLoading(false);
         }
       );
-      return;
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    // Case 2: Saved user-imported model from IndexedDB
+    if (garment?.modelType === 'user_gltf') {
+      getModelFileFromIndexedDB(garment.id)
+        .then((buffer) => {
+          if (isCancelled) return;
+          if (buffer instanceof ArrayBuffer) {
+            const loader = new GLTFLoader();
+            loader.parse(
+              buffer,
+              '',
+              (gltf) => {
+                setupImportedScene(gltf.scene);
+              },
+              (err) => {
+                if (isCancelled) return;
+                console.error('Error parsing stored GLB buffer:', err);
+                setLoadError('Failed to parse 3D garment buffer from local storage.');
+                setLoading(false);
+              }
+            );
+          } else if (garment.userModelDataUrl) {
+            const loader = new GLTFLoader();
+            loader.load(
+              garment.userModelDataUrl,
+              (gltf) => setupImportedScene(gltf.scene),
+              undefined,
+              () => {
+                if (isCancelled) return;
+                setLoadError('Model file link expired. Please re-import this garment in Tab 1.');
+                setLoading(false);
+              }
+            );
+          } else {
+            setLoadError('3D model asset is not present in local storage. Please re-import in Section 01.');
+            setLoading(false);
+          }
+        })
+        .catch(() => {
+          if (isCancelled) return;
+          setLoadError('Could not access IndexedDB storage for this garment.');
+          setLoading(false);
+        });
+
+      return () => {
+        isCancelled = true;
+      };
     }
 
     // Case 2: Procedural Sample Models

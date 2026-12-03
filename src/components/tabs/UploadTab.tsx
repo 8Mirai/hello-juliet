@@ -1,7 +1,15 @@
 import React, { useState, useRef } from 'react';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { GarmentCategory, GarmentColor, GarmentItem, SizeLabel } from '../../types';
 import { StorageService, storeModelFileInIndexedDB } from '../../services/storage';
 import { GarmentViewer3D } from '../3d/GarmentViewer3D';
+import {
+  generateSampleGlbFile,
+  downloadSampleGlbFile,
+  SAMPLE_TEMPLATES,
+  SampleTemplateId,
+} from '../../utils/sampleGlbGenerator';
 import {
   Upload,
   FileCheck,
@@ -10,12 +18,25 @@ import {
   Sparkles,
   Info,
   CheckCircle2,
-  FolderOpen,
+  Download,
+  Layers,
+  Box,
+  Palette,
+  ArrowRight,
+  RefreshCw,
 } from 'lucide-react';
 
 interface UploadTabProps {
   onGarmentSaved: (savedItem: GarmentItem) => void;
   onNavigateToTab: (tab: any) => void;
+}
+
+interface ParsedModelInspection {
+  meshCount: number;
+  vertexCount: number;
+  materials: string[];
+  dimensions: { x: number; y: number; z: number };
+  isParsed: boolean;
 }
 
 const CATEGORIES: { id: GarmentCategory; label: string }[] = [
@@ -37,6 +58,8 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   const [fileBuffer, setFileBuffer] = useState<ArrayBuffer | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [isParsing, setIsParsing] = useState<boolean>(false);
+  const [parsedInfo, setParsedInfo] = useState<ParsedModelInspection | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
   // Form metadata state
@@ -51,42 +74,112 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<GarmentItem | null>(null);
 
-  // File validation
-  const processFile = (file: File) => {
+  // Sample generation loading state
+  const [generatingTemplate, setGeneratingTemplate] = useState<string | null>(null);
+
+  // File validation & Genuine GLTFLoader parsing
+  const processFile = async (file: File) => {
     setFileError(null);
     setSavedSuccess(null);
+    setParsedInfo(null);
+    setIsParsing(true);
 
     const ext = file.name.split('.').pop()?.toLowerCase();
     if (ext !== 'glb' && ext !== 'gltf') {
-      setFileError('Invalid file format. MIRRORA supports standard 3D .glb and .gltf garment models.');
+      setFileError('Invalid file format. MIRRORA strictly requires standard 3D .glb or .gltf garment models.');
+      setIsParsing(false);
       return;
     }
 
     // Size limit: 35MB
     if (file.size > 35 * 1024 * 1024) {
       setFileError('File size exceeds 35MB limit. Please provide an optimized clothing mesh.');
+      setIsParsing(false);
       return;
     }
 
-    setSelectedFile(file);
+    try {
+      const buffer = await file.arrayBuffer();
 
-    // Auto-fill suggested garment name from file name
-    const rawName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
-    const formattedName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-    if (!name) setName(formattedName);
-    if (!brand) setBrand('Custom Design');
+      // Actually parse the binary model with Three.js GLTFLoader
+      const loader = new GLTFLoader();
+      loader.parse(
+        buffer,
+        '',
+        (gltf) => {
+          // Model successfully parsed! Inspect geometries & materials
+          let meshCount = 0;
+          let vertexCount = 0;
+          const materialNamesSet = new Set<string>();
 
-    // Read into memory
-    const objectUrl = URL.createObjectURL(file);
-    setFileUrl(objectUrl);
+          gltf.scene.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              meshCount++;
+              if (child.geometry) {
+                const pos = child.geometry.getAttribute('position');
+                if (pos) vertexCount += pos.count;
+              }
+              if (child.material) {
+                if (Array.isArray(child.material)) {
+                  child.material.forEach((m) => materialNamesSet.add(m.name || 'Standard PBR'));
+                } else {
+                  materialNamesSet.add(child.material.name || 'Standard PBR');
+                }
+              }
+            }
+          });
 
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      if (e.target?.result instanceof ArrayBuffer) {
-        setFileBuffer(e.target.result);
-      }
-    };
-    reader.readAsArrayBuffer(file);
+          if (meshCount === 0) {
+            setFileError('The uploaded 3D file does not contain any renderable mesh geometry.');
+            setIsParsing(false);
+            return;
+          }
+
+          const bbox = new THREE.Box3().setFromObject(gltf.scene);
+          const dimensions = bbox.getSize(new THREE.Vector3());
+
+          // Store verified inspection info
+          setParsedInfo({
+            meshCount,
+            vertexCount,
+            materials: Array.from(materialNamesSet),
+            dimensions: {
+              x: Number(dimensions.x.toFixed(2)),
+              y: Number(dimensions.y.toFixed(2)),
+              z: Number(dimensions.z.toFixed(2)),
+            },
+            isParsed: true,
+          });
+
+          setSelectedFile(file);
+          setFileBuffer(buffer);
+
+          // Create temporary object URL for viewport
+          if (fileUrl) URL.revokeObjectURL(fileUrl);
+          const objectUrl = URL.createObjectURL(file);
+          setFileUrl(objectUrl);
+
+          // Auto-fill suggested garment name from file name if empty
+          const rawName = file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
+          const formattedName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+          if (!name) setName(formattedName);
+          if (!brand) setBrand('Custom Design');
+
+          setIsParsing(false);
+        },
+        (error) => {
+          console.error('GLTF Parsing Error:', error);
+          setFileError(
+            `Unable to parse 3D file structure: ${error?.message || 'Invalid or corrupted GLTF 2.0 asset.'}`
+          );
+          setIsParsing(false);
+        }
+      );
+    } catch (err: any) {
+      console.error('File Read Error:', err);
+      setFileError('Could not read file data. Please check file permissions.');
+      setIsParsing(false);
+    }
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -119,30 +212,53 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
     setFileUrl(null);
     setFileBuffer(null);
     setFileError(null);
+    setParsedInfo(null);
     setName('');
     setBrand('');
     setDescription('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  // Demo: Quick load sample 3D template to test upload flow without local file
-  const handleLoadSampleTemplate = (sampleCat: GarmentCategory, sampleName: string, sampleModelId: 'blazer' | 'overshirt' | 'trousers' | 'dress') => {
-    handleClearSelection();
-    setName(sampleName);
-    setBrand('Studio Atelier');
-    setCategory(sampleCat);
-    setSize('M');
-    setDescription(`Curated 3D clothing template designed for virtual mirror drape and fit inspection.`);
-    // Create a dummy mock file for demonstration
-    const blob = new Blob(['sample-3d-model'], { type: 'model/gltf-binary' });
-    const dummyFile = new File([blob], `${sampleModelId}-tailored.glb`, { type: 'model/gltf-binary' });
-    setSelectedFile(dummyFile);
+  // Generate & Test with genuine client-side GLB template
+  const handleGenerateAndLoadTemplate = async (templateId: SampleTemplateId) => {
+    setGeneratingTemplate(templateId);
+    setFileError(null);
+    try {
+      const templateMeta = SAMPLE_TEMPLATES[templateId];
+      setName(templateMeta.name);
+      setBrand(templateMeta.brand);
+      setCategory(templateMeta.category);
+      setInitialColorHex(templateMeta.defaultHex);
+      setDescription(templateMeta.description);
+
+      const realGlbFile = await generateSampleGlbFile(templateId);
+      await processFile(realGlbFile);
+    } catch (err) {
+      console.error('Failed to generate template GLB:', err);
+      setFileError('Failed to generate sample 3D template.');
+    } finally {
+      setGeneratingTemplate(null);
+    }
+  };
+
+  const handleDownloadSample = async (e: React.MouseEvent, templateId: SampleTemplateId) => {
+    e.stopPropagation();
+    try {
+      await downloadSampleGlbFile(templateId);
+    } catch (err) {
+      console.error('Download sample error:', err);
+    }
   };
 
   const handleSaveGarment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setFileError('Please provide a name for this garment.');
+      return;
+    }
+
+    if (!selectedFile || !parsedInfo?.isParsed) {
+      setFileError('A verified 3D model file must be parsed before saving.');
       return;
     }
 
@@ -154,7 +270,7 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
       finish: 'matte',
     };
 
-    // Store binary file in IndexedDB if present
+    // Store binary file in IndexedDB for permanent local persistence
     if (fileBuffer) {
       await storeModelFileInIndexedDB(newId, fileBuffer);
     }
@@ -168,12 +284,11 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
       description: description.trim() || 'Imported 3D clothing asset for MIRRORA virtual mirror.',
       originalColor: garmentColor,
       currentColor: garmentColor,
-      isSample: false,
+      isSample: false, // Genuine imported model
       createdAt: new Date().toISOString(),
-      modelType: fileUrl ? 'user_gltf' : 'sample_procedural',
-      sampleModelId: category === 'trousers' || category === 'skirts' ? 'trousers' : category === 'dresses' ? 'dress' : category === 'shirts' ? 'overshirt' : 'blazer',
-      filename: selectedFile?.name,
-      filesize: selectedFile?.size,
+      modelType: 'user_gltf',
+      filename: selectedFile.name,
+      filesize: selectedFile.size,
       userModelDataUrl: fileUrl || undefined,
     };
 
@@ -203,15 +318,15 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
 
       {/* Success Notification */}
       {savedSuccess && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-in fade-in duration-200">
           <div className="flex items-center gap-3">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
             <div>
               <p className="text-sm font-semibold text-emerald-900">
-                "{savedSuccess.name}" saved to your Wardrobe!
+                "{savedSuccess.name}" successfully imported and saved!
               </p>
               <p className="text-xs text-emerald-700">
-                You can now customize its colors or open it immediately in the smart mirror.
+                The 3D model is saved in local IndexedDB. It is now active across My Wardrobe, Customization, and the Smart Mirror.
               </p>
             </div>
           </div>
@@ -226,9 +341,10 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
             <button
               type="button"
               onClick={() => onNavigateToTab('mirror')}
-              className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800 transition-colors shadow-xs"
+              className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800 transition-colors shadow-xs flex items-center gap-1.5"
             >
-              Open in Mirror
+              <span>Open in Mirror</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -245,7 +361,7 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onClick={() => fileInputRef.current?.click()}
-              className={`relative border-2 border-dashed rounded-2xl p-10 flex flex-col items-center justify-center text-center cursor-pointer transition-all duration-200 ${
+              className={`relative border-2 border-dashed rounded-2xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-all duration-200 ${
                 isDragging
                   ? 'border-indigo-600 bg-indigo-50/50 scale-[1.01]'
                   : 'border-stone-300 bg-white hover:border-stone-400 hover:bg-stone-50/50'
@@ -260,87 +376,143 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
                 aria-label="Upload 3D garment file"
               />
 
-              <div className="w-16 h-16 rounded-2xl bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-600 mb-4 shadow-xs">
-                <Upload className="w-7 h-7" />
+              <div className="w-14 h-14 rounded-2xl bg-stone-900 text-white flex items-center justify-center mb-4 shadow-sm">
+                <Upload className="w-6 h-6" />
               </div>
 
-              <h3 className="text-base font-semibold text-stone-800 mb-1">
-                Drag & drop your 3D garment file here
+              <h3 className="text-base font-semibold text-stone-900 mb-1">
+                Drag & drop your 3D apparel model here
               </h3>
               <p className="text-xs text-stone-500 max-w-sm mb-4">
-                Accepts standard <strong className="text-stone-700">.GLB</strong> or <strong className="text-stone-700">.GLTF</strong> format files up to 35MB.
+                Accepts industry-standard <strong className="text-stone-800">.GLB</strong> or <strong className="text-stone-800">.GLTF</strong> digital garments up to 35MB.
               </p>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 mb-5">
+                <span className="px-2 py-0.5 rounded-md bg-stone-100 text-[10px] font-mono text-stone-600 border border-stone-200">
+                  GLTF 2.0 / Binary
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-stone-100 text-[10px] font-mono text-stone-600 border border-stone-200">
+                  Scale 1:1 Meters
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-stone-100 text-[10px] font-mono text-stone-600 border border-stone-200">
+                  PBR Shaders
+                </span>
+              </div>
 
               <button
                 type="button"
-                className="px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-medium hover:bg-stone-800 transition-all shadow-xs"
+                className="px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 transition-all shadow-xs"
               >
                 Browse Local Files
               </button>
 
               {/* Sample Quick Loader Helper */}
-              <div className="mt-8 pt-6 border-t border-stone-200 w-full" onClick={(e) => e.stopPropagation()}>
-                <p className="text-[11px] font-medium text-stone-500 uppercase tracking-wider mb-2.5 flex items-center justify-center gap-1">
-                  <Sparkles className="w-3 h-3 text-indigo-500" /> Don't have a 3D file on hand?
+              <div className="mt-8 pt-6 border-t border-stone-200/80 w-full" onClick={(e) => e.stopPropagation()}>
+                <p className="text-[11px] font-medium text-stone-500 uppercase tracking-wider mb-2 flex items-center justify-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-stone-700" />
+                  <span>Curated Digital Garment Templates (Generate or Download)</span>
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleLoadSampleTemplate('jackets', 'Classic Houndstooth Trench', 'blazer')}
-                    className="px-2.5 py-1 text-xs rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 transition-colors"
-                  >
-                    + Trench Coat
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadSampleTemplate('shirts', 'Structured Oxford Shirt', 'overshirt')}
-                    className="px-2.5 py-1 text-xs rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 transition-colors"
-                  >
-                    + Oxford Shirt
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadSampleTemplate('trousers', 'Tailored Wool Slacks', 'trousers')}
-                    className="px-2.5 py-1 text-xs rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 transition-colors"
-                  >
-                    + Wool Slacks
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadSampleTemplate('dresses', 'Evening Column Gown', 'dress')}
-                    className="px-2.5 py-1 text-xs rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 transition-colors"
-                  >
-                    + Column Gown
-                  </button>
+                <p className="text-[11px] text-stone-400 mb-3">
+                  Click a template to load and verify its genuine .GLB model, or download to test local file upload:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-left">
+                  {(Object.keys(SAMPLE_TEMPLATES) as SampleTemplateId[]).map((tid) => {
+                    const tmpl = SAMPLE_TEMPLATES[tid];
+                    const isGenerating = generatingTemplate === tid;
+                    return (
+                      <div
+                        key={tid}
+                        className="p-2.5 rounded-xl border border-stone-200 bg-white hover:border-stone-300 transition-all flex items-center justify-between gap-2 shadow-2xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-stone-800 truncate">{tmpl.name}</p>
+                          <p className="text-[10px] text-stone-400 font-mono">{tmpl.filename}</p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleGenerateAndLoadTemplate(tid)}
+                            disabled={isGenerating || isParsing}
+                            className="px-2 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-medium transition-colors flex items-center gap-1 disabled:opacity-50"
+                            title="Load genuine GLB model into workspace"
+                          >
+                            {isGenerating ? <RefreshCw className="w-3 h-3 animate-spin" /> : null}
+                            <span>Load</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => handleDownloadSample(e, tid)}
+                            className="p-1 rounded-lg border border-stone-200 hover:bg-stone-100 text-stone-600 transition-colors"
+                            title="Download .glb file to test local drag-and-drop upload"
+                            aria-label={`Download ${tmpl.name} .glb`}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
           ) : (
             /* Selected File Summary & 3D Interactive Preview */
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-white border border-stone-200 shadow-xs flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
-                    <FileCheck className="w-5 h-5" />
+              {/* Inspection Summary Card */}
+              <div className="p-4 rounded-xl bg-white border border-stone-200 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
+                      <FileCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-semibold text-stone-800 line-clamp-1">
+                          {selectedFile.name}
+                        </p>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                          GLTF 2.0 Verified
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-500">
+                        {(selectedFile.size / 1024).toFixed(1)} KB • Ready for virtual drape & mirror fitting
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-sm font-semibold text-stone-800 line-clamp-1">
-                      {selectedFile.name}
-                    </p>
-                    <p className="text-xs text-stone-500">
-                      {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • Ready for 3D simulation
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors"
+                    title="Remove file and choose another"
+                    aria-label="Remove selected file"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleClearSelection}
-                  className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors"
-                  title="Remove file"
-                  aria-label="Remove selected file"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                {/* Parsed 3D Technical Specs */}
+                {parsedInfo && (
+                  <div className="pt-2 border-t border-stone-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="bg-stone-50 p-2 rounded-lg border border-stone-100">
+                      <span className="text-[10px] text-stone-400 uppercase tracking-wider block">Meshes</span>
+                      <span className="font-semibold text-stone-800">{parsedInfo.meshCount} parts</span>
+                    </div>
+                    <div className="bg-stone-50 p-2 rounded-lg border border-stone-100">
+                      <span className="text-[10px] text-stone-400 uppercase tracking-wider block">Vertices</span>
+                      <span className="font-semibold text-stone-800">{parsedInfo.vertexCount.toLocaleString()}</span>
+                    </div>
+                    <div className="bg-stone-50 p-2 rounded-lg border border-stone-100">
+                      <span className="text-[10px] text-stone-400 uppercase tracking-wider block">Dimensions</span>
+                      <span className="font-semibold text-stone-800">{parsedInfo.dimensions.x}m × {parsedInfo.dimensions.y}m</span>
+                    </div>
+                    <div className="bg-stone-50 p-2 rounded-lg border border-stone-100">
+                      <span className="text-[10px] text-stone-400 uppercase tracking-wider block">PBR Shaders</span>
+                      <span className="font-semibold text-stone-800">
+                        {parsedInfo.materials.length > 0 ? parsedInfo.materials[0].slice(0, 14) : 'PBR Mesh'}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Live 3D Garment Viewer */}
@@ -349,13 +521,13 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
                   <span className="text-xs font-semibold text-stone-700 uppercase tracking-wider">
                     Interactive 3D Viewport
                   </span>
-                  <span className="text-[11px] text-stone-500">Three.js PBR Engine</span>
+                  <span className="text-[11px] text-stone-500">Three.js PBR Engine • Orbit & Zoom</span>
                 </div>
                 <GarmentViewer3D
                   garment={null}
                   customFileUrl={fileUrl}
                   activeColorOverride={{
-                    name: 'Selected Finish',
+                    name: 'Selected Tone',
                     hex: initialColorHex,
                     finish: 'matte',
                   }}
@@ -366,11 +538,22 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
             </div>
           )}
 
+          {/* Parsing State */}
+          {isParsing && (
+            <div className="p-3.5 rounded-xl bg-stone-100 border border-stone-200 text-xs text-stone-700 flex items-center gap-2.5">
+              <RefreshCw className="w-4 h-4 text-stone-600 animate-spin shrink-0" />
+              <span>Parsing 3D GLTF 2.0 asset structure and verifying geometry...</span>
+            </div>
+          )}
+
           {/* Validation Error Message */}
           {fileError && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2.5">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2.5 animate-in fade-in duration-200">
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-              <span>{fileError}</span>
+              <div className="space-y-1">
+                <p className="font-semibold">3D Import Error</p>
+                <p>{fileError}</p>
+              </div>
             </div>
           )}
 
@@ -378,10 +561,10 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
           <div className="p-4 rounded-xl bg-stone-100/80 border border-stone-200/80 text-xs text-stone-600 space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-stone-800">
               <Info className="w-4 h-4 text-stone-600" />
-              <span>Understanding 3D Virtual Garment Standards</span>
+              <span>3D Digital Apparel Standards</span>
             </div>
             <p className="leading-relaxed">
-              A generic 3D asset is not automatically suitable for clothing drape. Production garment models should be exported from pattern tools (such as CLO 3D or Browzwear) with normalized scales in meters, center pivot origins, and PBR fabric textures.
+              Standard garment assets exported from digital pattern tools (CLO 3D, Browzwear, Marvelous Designer, or Blender) are normalized in meters with PBR fabric texture nodes. Imported models are stored locally in IndexedDB.
             </p>
           </div>
         </div>
@@ -510,10 +693,10 @@ export const UploadTab: React.FC<UploadTabProps> = ({ onGarmentSaved, onNavigate
             <div className="pt-2 flex items-center gap-3">
               <button
                 type="submit"
-                disabled={isSaving || !name.trim()}
+                disabled={isSaving || isParsing || !selectedFile || !name.trim()}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-xs flex items-center justify-center gap-2"
               >
-                {isSaving ? 'Registering Model...' : 'Save to Collection'}
+                {isSaving ? 'Registering Model in Storage...' : 'Save to Wardrobe Collection'}
               </button>
 
               {selectedFile && (

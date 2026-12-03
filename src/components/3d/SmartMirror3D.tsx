@@ -4,6 +4,14 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BodyMeasurements, GarmentColor, GarmentItem } from '../../types';
+import { getModelFileFromIndexedDB } from '../../services/storage';
+import {
+  getPoseLandmarker,
+  disposePoseLandmarker,
+  extractBodyPoseTransform,
+  TrackingStatus,
+  BodyPoseTransform,
+} from '../../services/poseDetection';
 import {
   buildProceduralBlazer,
   buildProceduralDress,
@@ -12,7 +20,22 @@ import {
   buildVirtualMannequin,
   updateGarmentMaterialInGroup,
 } from './proceduralGarments';
-import { RotateCcw, Camera, RefreshCw } from 'lucide-react';
+import { RotateCcw, Camera, RefreshCw, Sparkles, UserCheck } from 'lucide-react';
+
+function disposeHierarchy(obj: THREE.Object3D) {
+  obj.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    }
+  });
+}
 
 interface SmartMirror3DProps {
   garment: GarmentItem | null;
@@ -23,6 +46,7 @@ interface SmartMirror3DProps {
   showFitLandmarks: boolean;
   viewAngle: 'front' | 'three_quarter' | 'side' | 'full';
   onSnapshotCaptured?: (dataUrl: string) => void;
+  onTrackingStatusChange?: (status: TrackingStatus, confidence?: number) => void;
 }
 
 export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
@@ -34,20 +58,42 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
   showFitLandmarks,
   viewAngle,
   onSnapshotCaptured,
+  onTrackingStatusChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const skeletonCanvasRef = useRef<HTMLCanvasElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const stageGroupRef = useRef<THREE.Group | null>(null);
+  const podiumMeshRef = useRef<THREE.Mesh | null>(null);
+  const podiumRingRef = useRef<THREE.Mesh | null>(null);
   const mannequinGroupRef = useRef<THREE.Group | null>(null);
   const garmentGroupRef = useRef<THREE.Group | null>(null);
   const landmarksGroupRef = useRef<THREE.Group | null>(null);
+
+  // Animation and detection loop refs
   const animFrameIdRef = useRef<number>(0);
+  const lastVideoTimeRef = useRef<number>(-1);
+  const isSoftwareGlRef = useRef<boolean>(false);
+
+  // Smoothed tracking transform state
+  const smoothedPos = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const smoothedRot = useRef<THREE.Euler>(new THREE.Euler(0, 0, 0));
+  const smoothedScale = useRef<number>(1);
+  const lastDetectedTimeRef = useRef<number>(0);
 
   const [loading, setLoading] = useState<boolean>(true);
+  const [internalTrackingStatus, setInternalTrackingStatus] = useState<TrackingStatus>('camera_off');
+
+  const updateTrackingStatus = (status: TrackingStatus, confidence?: number) => {
+    setInternalTrackingStatus(status);
+    if (onTrackingStatusChange) {
+      onTrackingStatusChange(status, confidence);
+    }
+  };
 
   // Sync webcam stream to video element
   useEffect(() => {
@@ -61,7 +107,7 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     }
   }, [mode, webcamStream]);
 
-  // Setup Three.js Scene for Virtual Studio
+  // Setup Three.js Scene for Mirror
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -80,6 +126,7 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
         return false;
       }
     })();
+    isSoftwareGlRef.current = isSoftware;
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftware,
@@ -163,6 +210,7 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     podium.position.y = -1.48;
     podium.receiveShadow = true;
     stage.add(podium);
+    podiumMeshRef.current = podium;
 
     // Stage brass bezel ring
     const ringGeo = new THREE.TorusGeometry(1.22, 0.015, 8, 48);
@@ -175,6 +223,7 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     ring.rotation.x = Math.PI / 2;
     ring.position.y = -1.44;
     stage.add(ring);
+    podiumRingRef.current = ring;
 
     // On-demand render helper
     let disposed = false;
@@ -191,6 +240,10 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
       camera.aspect = container.clientWidth / container.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(container.clientWidth, container.clientHeight);
+      if (skeletonCanvasRef.current) {
+        skeletonCanvasRef.current.width = container.clientWidth;
+        skeletonCanvasRef.current.height = container.clientHeight;
+      }
       requestRender();
     };
     const observer = new ResizeObserver(handleResize);
@@ -206,11 +259,13 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
+      disposePoseLandmarker();
     };
   }, []);
 
-  // Update View Angle Camera Preset
+  // Update View Angle Camera Preset in Virtual Studio
   useEffect(() => {
+    if (mode === 'camera_live') return; // In camera live mode, keep frontal mirror view
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     if (!camera || !controls) return;
@@ -237,19 +292,32 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     if (rendererRef.current && sceneRef.current) {
       rendererRef.current.render(sceneRef.current, camera);
     }
-  }, [viewAngle]);
+  }, [viewAngle, mode]);
 
   // Build Mannequin and Garment
   useEffect(() => {
     const stage = stageGroupRef.current;
     if (!stage) return;
 
+    let isCancelled = false;
     setLoading(true);
 
-    // Clean old objects
-    if (mannequinGroupRef.current) stage.remove(mannequinGroupRef.current);
-    if (garmentGroupRef.current) stage.remove(garmentGroupRef.current);
-    if (landmarksGroupRef.current) stage.remove(landmarksGroupRef.current);
+    // Clean and dispose old objects
+    if (mannequinGroupRef.current) {
+      stage.remove(mannequinGroupRef.current);
+      disposeHierarchy(mannequinGroupRef.current);
+      mannequinGroupRef.current = null;
+    }
+    if (garmentGroupRef.current) {
+      stage.remove(garmentGroupRef.current);
+      disposeHierarchy(garmentGroupRef.current);
+      garmentGroupRef.current = null;
+    }
+    if (landmarksGroupRef.current) {
+      stage.remove(landmarksGroupRef.current);
+      disposeHierarchy(landmarksGroupRef.current);
+      landmarksGroupRef.current = null;
+    }
 
     // 1. Mannequin scaled to body measurements
     const mannequin = buildVirtualMannequin({
@@ -264,39 +332,79 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     const color = activeColor;
     const modelId = garment?.sampleModelId || 'blazer';
 
-    // If user uploaded model
-    if (garment?.modelType === 'user_gltf' && garment.userModelDataUrl) {
-      const loader = new GLTFLoader();
-      loader.load(
-        garment.userModelDataUrl,
-        (gltf) => {
-          const model = gltf.scene;
-          const bbox = new THREE.Box3().setFromObject(model);
-          const size = bbox.getSize(new THREE.Vector3());
-          const center = bbox.getCenter(new THREE.Vector3());
-          const maxDim = Math.max(size.x, size.y, size.z);
-          const targetScale = 1.35 / (maxDim || 1);
-          model.scale.setScalar(targetScale);
-          model.position.x = -center.x * targetScale;
-          model.position.y = -center.y * targetScale + 0.1;
-          model.position.z = -center.z * targetScale;
+    const setupImportedGarment = (model: THREE.Group) => {
+      if (isCancelled) return;
+      const bbox = new THREE.Box3().setFromObject(model);
+      const size = bbox.getSize(new THREE.Vector3());
+      const center = bbox.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z);
+      const targetScale = 1.35 / (maxDim || 1);
+      model.scale.setScalar(targetScale);
+      model.position.x = -center.x * targetScale;
+      model.position.y = -center.y * targetScale + 0.1;
+      model.position.z = -center.z * targetScale;
 
-          const gGroup = new THREE.Group();
-          gGroup.add(model);
-          stage.add(gGroup);
-          garmentGroupRef.current = gGroup;
-          updateGarmentMaterialInGroup(gGroup, color);
-          setLoading(false);
-        },
-        undefined,
-        () => {
-          // Fallback to blazer
+      const gGroup = new THREE.Group();
+      gGroup.add(model);
+      stage.add(gGroup);
+      garmentGroupRef.current = gGroup;
+      updateGarmentMaterialInGroup(gGroup, color);
+      setLoading(false);
+      if (rendererRef.current && sceneRef.current && cameraRef.current) {
+        rendererRef.current.render(sceneRef.current, cameraRef.current);
+      }
+    };
+
+    // If user uploaded model
+    if (garment?.modelType === 'user_gltf') {
+      getModelFileFromIndexedDB(garment.id)
+        .then((buffer) => {
+          if (isCancelled) return;
+          if (buffer instanceof ArrayBuffer) {
+            const loader = new GLTFLoader();
+            loader.parse(
+              buffer,
+              '',
+              (gltf) => {
+                setupImportedGarment(gltf.scene);
+              },
+              (err) => {
+                if (isCancelled) return;
+                console.warn('Could not parse stored GLB, falling back:', err);
+                const g = buildProceduralBlazer(color);
+                stage.add(g);
+                garmentGroupRef.current = g;
+                setLoading(false);
+              }
+            );
+          } else if (garment.userModelDataUrl) {
+            const loader = new GLTFLoader();
+            loader.load(
+              garment.userModelDataUrl,
+              (gltf) => setupImportedGarment(gltf.scene),
+              undefined,
+              () => {
+                if (isCancelled) return;
+                const g = buildProceduralBlazer(color);
+                stage.add(g);
+                garmentGroupRef.current = g;
+                setLoading(false);
+              }
+            );
+          } else {
+            const g = buildProceduralBlazer(color);
+            stage.add(g);
+            garmentGroupRef.current = g;
+            setLoading(false);
+          }
+        })
+        .catch(() => {
+          if (isCancelled) return;
           const g = buildProceduralBlazer(color);
           stage.add(g);
           garmentGroupRef.current = g;
           setLoading(false);
-        }
-      );
+        });
     } else {
       let g: THREE.Group;
       switch (modelId) {
@@ -319,7 +427,7 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
       setLoading(false);
     }
 
-    // 3. Fit Landmarks (Chest, Waist, Hips guidance rings)
+    // 3. Fit Landmarks (Chest, Waist, Hips guidance rings for virtual studio)
     const landmarks = new THREE.Group();
     landmarks.name = 'fit_landmarks';
 
@@ -330,7 +438,6 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
       opacity: 0.45,
     });
 
-    // Chest ring
     const chestRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.48 * (measurements.chest / 98), 0.006, 6, 32),
       landmarkMat
@@ -339,7 +446,6 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     chestRing.position.set(0, 0.42, 0);
     landmarks.add(chestRing);
 
-    // Waist ring
     const waistRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.44 * (measurements.waist / 82), 0.006, 6, 32),
       landmarkMat
@@ -348,7 +454,6 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     waistRing.position.set(0, 0.08, 0);
     landmarks.add(waistRing);
 
-    // Hips ring
     const hipsRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.49 * (measurements.hips / 98), 0.006, 6, 32),
       landmarkMat
@@ -357,13 +462,51 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     hipsRing.position.set(0, -0.22, 0);
     landmarks.add(hipsRing);
 
-    landmarks.visible = showFitLandmarks;
+    landmarks.visible = showFitLandmarks && mode === 'virtual_studio';
     stage.add(landmarks);
     landmarksGroupRef.current = landmarks;
+
     if (rendererRef.current && sceneRef.current && cameraRef.current) {
       rendererRef.current.render(sceneRef.current, cameraRef.current);
     }
+
+    return () => {
+      isCancelled = true;
+    };
   }, [garment?.id, garment?.sampleModelId, measurements]);
+
+  // Toggle Visibility between Virtual Studio and Camera Live
+  useEffect(() => {
+    const isLive = mode === 'camera_live';
+
+    // In Camera Live: hide the mannequin body and floor podium so garment floats over user's body
+    if (mannequinGroupRef.current) mannequinGroupRef.current.visible = !isLive;
+    if (podiumMeshRef.current) podiumMeshRef.current.visible = !isLive;
+    if (podiumRingRef.current) podiumRingRef.current.visible = !isLive;
+    if (landmarksGroupRef.current) landmarksGroupRef.current.visible = !isLive && showFitLandmarks;
+
+    if (controlsRef.current && cameraRef.current) {
+      if (isLive) {
+        // Lock controls to front mirror view
+        controlsRef.current.enabled = false;
+        cameraRef.current.position.set(0, 0, 3.2);
+        controlsRef.current.target.set(0, 0, 0);
+        controlsRef.current.update();
+      } else {
+        controlsRef.current.enabled = true;
+        // Reset smoothed positions
+        if (garmentGroupRef.current) {
+          garmentGroupRef.current.position.set(0, 0, 0);
+          garmentGroupRef.current.rotation.set(0, 0, 0);
+          garmentGroupRef.current.scale.set(1, 1, 1);
+        }
+      }
+    }
+
+    if (rendererRef.current && sceneRef.current && cameraRef.current) {
+      rendererRef.current.render(sceneRef.current, cameraRef.current);
+    }
+  }, [mode, showFitLandmarks]);
 
   // Update Color dynamically
   useEffect(() => {
@@ -375,30 +518,212 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
     }
   }, [activeColor]);
 
-  // Toggle Landmark visibility
+  // REAL-TIME MEDIAPIPE BODY DETECTION & AUTOMATIC GARMENT ALIGNMENT LOOP
   useEffect(() => {
-    if (landmarksGroupRef.current) {
-      landmarksGroupRef.current.visible = showFitLandmarks;
-      if (rendererRef.current && sceneRef.current && cameraRef.current) {
-        rendererRef.current.render(sceneRef.current, cameraRef.current);
-      }
+    if (mode !== 'camera_live' || !webcamStream) {
+      updateTrackingStatus('camera_off');
+      return;
     }
-  }, [showFitLandmarks]);
 
-  // Trigger Snapshot
+    let isRunning = true;
+    updateTrackingStatus('initializing_ai');
+
+    // Initialize MediaPipe PoseLandmarker
+    getPoseLandmarker().then((landmarker) => {
+      if (!isRunning) return;
+
+      if (!landmarker) {
+        updateTrackingStatus('tracking_lost');
+        return;
+      }
+
+      updateTrackingStatus('looking_for_body');
+
+      const tick = () => {
+        if (!isRunning) return;
+
+        const video = videoRef.current;
+        const camera = cameraRef.current;
+        const scene = sceneRef.current;
+        const renderer = rendererRef.current;
+        const canvas = skeletonCanvasRef.current;
+
+        if (video && video.readyState >= 2 && camera) {
+          const currentTime = video.currentTime;
+
+          // Only detect when new video frame has arrived
+          if (currentTime !== lastVideoTimeRef.current) {
+            lastVideoTimeRef.current = currentTime;
+
+            try {
+              const startTimeMs = performance.now();
+              const result = landmarker.detectForVideo(video, startTimeMs);
+
+              if (result && result.landmarks && result.landmarks.length > 0) {
+                const transform = extractBodyPoseTransform(
+                  result,
+                  camera.aspect,
+                  garment?.category || 'jackets'
+                );
+
+                if (transform) {
+                  lastDetectedTimeRef.current = performance.now();
+                  updateTrackingStatus('body_detected', Math.round(transform.confidence * 100));
+
+                  // Exponential smoothing (damping) to prevent jitter
+                  const lerpFactor = 0.24;
+                  smoothedPos.current.x += (transform.position.x - smoothedPos.current.x) * lerpFactor;
+                  smoothedPos.current.y += (transform.position.y - smoothedPos.current.y) * lerpFactor;
+                  smoothedPos.current.z += (transform.position.z - smoothedPos.current.z) * lerpFactor;
+
+                  smoothedRot.current.x += (transform.rotation.x - smoothedRot.current.x) * lerpFactor;
+                  smoothedRot.current.y += (transform.rotation.y - smoothedRot.current.y) * lerpFactor;
+                  smoothedRot.current.z += (transform.rotation.z - smoothedRot.current.z) * lerpFactor;
+
+                  smoothedScale.current += (transform.scale - smoothedScale.current) * lerpFactor;
+
+                  // Apply to 3D garment
+                  if (garmentGroupRef.current) {
+                    garmentGroupRef.current.position.copy(smoothedPos.current);
+                    garmentGroupRef.current.rotation.copy(smoothedRot.current);
+                    garmentGroupRef.current.scale.setScalar(smoothedScale.current);
+                  }
+
+                  // Draw 2D landmarks skeleton on overlay canvas
+                  if (canvas && showFitLandmarks) {
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) {
+                      ctx.clearRect(0, 0, canvas.width, canvas.height);
+                      const w = canvas.width;
+                      const h = canvas.height;
+
+                      ctx.strokeStyle = '#4F46E5';
+                      ctx.lineWidth = 2.5;
+                      ctx.fillStyle = '#818CF8';
+
+                      // Draw skeleton bones
+                      const connections = [
+                        [11, 12], // Shoulders
+                        [11, 13], [13, 15], // Left Arm
+                        [12, 14], [14, 16], // Right Arm
+                        [11, 23], [12, 24], // Torso sides
+                        [23, 24], // Hips
+                        [23, 25], [25, 27], // Left Leg
+                        [24, 26], [26, 28], // Right Leg
+                      ];
+
+                      const lms = transform.landmarks;
+                      connections.forEach(([i, j]) => {
+                        const p1 = lms[i];
+                        const p2 = lms[j];
+                        if (p1 && p2 && p1.visibility > 0.4 && p2.visibility > 0.4) {
+                          ctx.beginPath();
+                          ctx.moveTo(p1.x * w, p1.y * h);
+                          ctx.lineTo(p2.x * w, p2.y * h);
+                          ctx.stroke();
+                        }
+                      });
+
+                      // Draw joints
+                      lms.forEach((p, idx) => {
+                        if (p && p.visibility > 0.4 && idx >= 11 && idx <= 28) {
+                          ctx.beginPath();
+                          ctx.arc(p.x * w, p.y * h, 4, 0, Math.PI * 2);
+                          ctx.fill();
+                        }
+                      });
+                    }
+                  } else if (canvas) {
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+                  }
+                } else {
+                  // Transform calculation dropped
+                  if (performance.now() - lastDetectedTimeRef.current > 1200) {
+                    updateTrackingStatus('tracking_lost');
+                  }
+                  if (canvas) {
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+                  }
+                }
+              } else {
+                // No poses detected
+                if (performance.now() - lastDetectedTimeRef.current > 1200) {
+                  updateTrackingStatus('looking_for_body');
+                }
+                if (canvas) {
+                  const ctx = canvas.getContext('2d');
+                  if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+                }
+              }
+            } catch (err) {
+              console.warn('Pose frame detection warning:', err);
+            }
+          }
+        }
+
+        // Render Three.js scene
+        if (renderer && scene && camera) {
+          renderer.render(scene, camera);
+        }
+
+        animFrameIdRef.current = requestAnimationFrame(tick);
+      };
+
+      animFrameIdRef.current = requestAnimationFrame(tick);
+    });
+
+    return () => {
+      isRunning = false;
+      cancelAnimationFrame(animFrameIdRef.current);
+      if (skeletonCanvasRef.current) {
+        const ctx = skeletonCanvasRef.current.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, skeletonCanvasRef.current.width, skeletonCanvasRef.current.height);
+      }
+    };
+  }, [mode, webcamStream, showFitLandmarks, garment?.category]);
+
+  // Composite Snapshot Capture (Webcam frame + 3D Garment)
   const captureSnapshot = useCallback(() => {
     if (!rendererRef.current) return;
+
     try {
-      const dataUrl = rendererRef.current.domElement.toDataURL('image/jpeg', 0.88);
-      if (onSnapshotCaptured) {
-        onSnapshotCaptured(dataUrl);
+      if (mode === 'camera_live' && videoRef.current) {
+        // Composite video + 3D WebGL canvas
+        const video = videoRef.current;
+        const webglCanvas = rendererRef.current.domElement;
+
+        const offscreen = document.createElement('canvas');
+        offscreen.width = webglCanvas.width;
+        offscreen.height = webglCanvas.height;
+        const ctx = offscreen.getContext('2d');
+
+        if (ctx) {
+          // Draw mirrored video
+          ctx.save();
+          ctx.translate(offscreen.width, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(video, 0, 0, offscreen.width, offscreen.height);
+          ctx.restore();
+
+          // Draw WebGL garment over video
+          ctx.drawImage(webglCanvas, 0, 0);
+
+          const compositeUrl = offscreen.toDataURL('image/jpeg', 0.88);
+          if (onSnapshotCaptured) onSnapshotCaptured(compositeUrl);
+        }
+      } else {
+        // Virtual Studio Canvas export
+        const dataUrl = rendererRef.current.domElement.toDataURL('image/jpeg', 0.88);
+        if (onSnapshotCaptured) onSnapshotCaptured(dataUrl);
       }
     } catch (err) {
-      console.warn('Could not export canvas to image:', err);
+      console.warn('Could not export composite mirror image:', err);
     }
-  }, [onSnapshotCaptured]);
+  }, [mode, onSnapshotCaptured]);
 
-  // Expose snapshot capture handler via ref or window event if needed
+  // Listen for trigger snapshot event
   useEffect(() => {
     const handleSnapEvent = () => captureSnapshot();
     window.addEventListener('mirrora:capture-snapshot', handleSnapEvent);
@@ -420,21 +745,20 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
             muted
             className="w-full h-full object-cover -scale-x-100 opacity-90"
           />
-          {/* Subtle clothing alignment guide in Camera Live mode */}
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="border border-indigo-400/40 rounded-full w-48 h-64 border-dashed animate-pulse flex flex-col items-center justify-between py-4 text-indigo-300 text-[11px] font-mono">
-              <span>Align Face & Shoulders</span>
-              <span className="text-[10px] text-stone-400">Garment Silhouette Fitted</span>
-            </div>
-          </div>
+
+          {/* 2D Pose Skeleton Overlay Canvas */}
+          <canvas
+            ref={skeletonCanvasRef}
+            className="absolute inset-0 w-full h-full pointer-events-none z-10"
+          />
         </div>
       )}
 
-      {/* Three.js Virtual Studio Canvas */}
+      {/* Three.js Virtual Studio & Garment Canvas */}
       <div
         ref={containerRef}
-        className={`w-full h-full relative cursor-grab active:cursor-grabbing outline-none ${
-          mode === 'camera_live' ? 'opacity-85 pointer-events-auto' : 'opacity-100'
+        className={`w-full h-full relative outline-none z-10 ${
+          mode === 'camera_live' ? 'pointer-events-none' : 'cursor-grab active:cursor-grabbing'
         }`}
       />
 
@@ -447,7 +771,6 @@ export const SmartMirror3D: React.FC<SmartMirror3DProps> = ({
           </p>
         </div>
       )}
-
     </div>
   );
 };

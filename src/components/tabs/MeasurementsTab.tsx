@@ -271,166 +271,183 @@ export const MeasurementsTab: React.FC<MeasurementsTabProps> = ({
             <span className="text-[11px] text-stone-400">Values stored in metric {unit}</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Height */}
+          <div className="space-y-6">
+            {/* Section A: Frame & Stature */}
             <div>
-              <label htmlFor="heightInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Total Height ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="heightInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.height}
-                  onChange={(e) => handleInputChange('height', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.height ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
+              <p className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2.5">
+                1. Frame & Stature
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label htmlFor="heightInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Height ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="heightInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.height}
+                      onChange={(e) => handleInputChange('height', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.height ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.height && <p className="text-[11px] text-red-600 mt-1">{errors.height}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="shoulderInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Shoulder Width ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="shoulderInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.shoulderWidth}
+                      onChange={(e) => handleInputChange('shoulderWidth', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.shoulderWidth ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.shoulderWidth && <p className="text-[11px] text-red-600 mt-1">{errors.shoulderWidth}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="armInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Arm Length ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="armInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.armLength}
+                      onChange={(e) => handleInputChange('armLength', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.armLength ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.armLength && <p className="text-[11px] text-red-600 mt-1">{errors.armLength}</p>}
+                </div>
               </div>
-              {errors.height && <p className="text-[11px] text-red-600 mt-1">{errors.height}</p>}
             </div>
 
-            {/* Chest */}
+            {/* Section B: Torso & Silhouette */}
             <div>
-              <label htmlFor="chestInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Chest Circumference ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="chestInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.chest}
-                  onChange={(e) => handleInputChange('chest', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.chest ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
+              <p className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2.5">
+                2. Torso & Silhouette
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="chestInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Chest Circumference ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="chestInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.chest}
+                      onChange={(e) => handleInputChange('chest', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.chest ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.chest && <p className="text-[11px] text-red-600 mt-1">{errors.chest}</p>}
+                </div>
+
+                <div>
+                  <label htmlFor="waistInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Waist Circumference ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="waistInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.waist}
+                      onChange={(e) => handleInputChange('waist', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.waist ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.waist && <p className="text-[11px] text-red-600 mt-1">{errors.waist}</p>}
+                </div>
               </div>
-              {errors.chest && <p className="text-[11px] text-red-600 mt-1">{errors.chest}</p>}
             </div>
 
-            {/* Waist */}
+            {/* Section C: Lower Frame & Leg Break */}
             <div>
-              <label htmlFor="waistInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Waist Circumference ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="waistInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.waist}
-                  onChange={(e) => handleInputChange('waist', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.waist ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
-              </div>
-              {errors.waist && <p className="text-[11px] text-red-600 mt-1">{errors.waist}</p>}
-            </div>
+              <p className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider mb-2.5">
+                3. Lower Frame & Inseam
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="hipsInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Hip Circumference ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="hipsInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.hips}
+                      onChange={(e) => handleInputChange('hips', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.hips ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.hips && <p className="text-[11px] text-red-600 mt-1">{errors.hips}</p>}
+                </div>
 
-            {/* Hips */}
-            <div>
-              <label htmlFor="hipsInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Hip Circumference ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="hipsInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.hips}
-                  onChange={(e) => handleInputChange('hips', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.hips ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
+                <div>
+                  <label htmlFor="inseamInput" className="block text-xs font-medium text-stone-700 mb-1">
+                    Inseam Length ({unit}) <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="inseamInput"
+                      type="number"
+                      step="0.1"
+                      value={formValues.inseam}
+                      onChange={(e) => handleInputChange('inseam', e.target.value)}
+                      className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
+                        errors.inseam ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
+                      }`}
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
+                      {unit}
+                    </span>
+                  </div>
+                  {errors.inseam && <p className="text-[11px] text-red-600 mt-1">{errors.inseam}</p>}
+                </div>
               </div>
-              {errors.hips && <p className="text-[11px] text-red-600 mt-1">{errors.hips}</p>}
-            </div>
-
-            {/* Shoulder Width */}
-            <div>
-              <label htmlFor="shoulderInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Shoulder Width ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="shoulderInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.shoulderWidth}
-                  onChange={(e) => handleInputChange('shoulderWidth', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.shoulderWidth ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
-              </div>
-              {errors.shoulderWidth && <p className="text-[11px] text-red-600 mt-1">{errors.shoulderWidth}</p>}
-            </div>
-
-            {/* Arm Length */}
-            <div>
-              <label htmlFor="armInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Arm Length ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="armInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.armLength}
-                  onChange={(e) => handleInputChange('armLength', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.armLength ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
-              </div>
-              {errors.armLength && <p className="text-[11px] text-red-600 mt-1">{errors.armLength}</p>}
-            </div>
-
-            {/* Inseam */}
-            <div className="sm:col-span-2">
-              <label htmlFor="inseamInput" className="block text-xs font-medium text-stone-700 mb-1">
-                Inseam Length ({unit}) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="inseamInput"
-                  type="number"
-                  step="0.1"
-                  value={formValues.inseam}
-                  onChange={(e) => handleInputChange('inseam', e.target.value)}
-                  className={`w-full px-3.5 py-2 text-xs rounded-xl border focus:outline-none focus:ring-2 focus:ring-stone-900 pr-10 ${
-                    errors.inseam ? 'border-red-400 bg-red-50/30' : 'border-stone-300 bg-stone-50/50'
-                  }`}
-                />
-                <span className="absolute right-3 top-2.5 text-xs text-stone-400 font-mono">
-                  {unit}
-                </span>
-              </div>
-              {errors.inseam && <p className="text-[11px] text-red-600 mt-1">{errors.inseam}</p>}
             </div>
           </div>
 
