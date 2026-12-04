@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { BodyMeasurements, GarmentColor, GarmentItem, HistoryEntry } from '../../types';
+import { BodyMeasurements, GarmentItem, HistoryEntry } from '../../types';
 import { StorageService } from '../../services/storage';
-import { SmartMirror3D } from '../3d/SmartMirror3D';
+import { MirrorCalibration, SmartMirror3D } from '../3d/SmartMirror3D';
 import { estimateFit } from '../../utils/measurements';
 import {
   Sparkles,
@@ -10,13 +10,13 @@ import {
   Minimize2,
   Play,
   Square,
-  Compass,
   Layers,
   Info,
   CheckCircle2,
   AlertCircle,
-  HelpCircle,
-  ChevronDown,
+  ArrowLeft,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 
 import { TrackingStatus } from '../../services/poseDetection';
@@ -56,6 +56,21 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const mirrorWrapperRef = useRef<HTMLDivElement>(null);
 
+  // Live Fit Calibration (Presentation Safety Net)
+  const [calibration, setCalibration] = useState<MirrorCalibration>({
+    verticalOffset: 0,
+    scaleMultiplier: 1,
+    flipOrientation180: false,
+  });
+
+  const handleResetCalibration = () => {
+    setCalibration({
+      verticalOffset: 0,
+      scaleMultiplier: 1,
+      flipOrientation180: false,
+    });
+  };
+
   // Try-on Session Log Feedback
   const [snapshotSuccessToast, setSnapshotSuccessToast] = useState<string | null>(null);
 
@@ -78,10 +93,14 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
     ? estimateFit(measurements, selected.category, selected.size)
     : null;
 
+  const webcamStreamRef = useRef<MediaStream | null>(null);
+
   // Cleanup webcam stream when mode changes or unmounts
   const stopWebcamStream = () => {
-    if (webcamStream) {
-      webcamStream.getTracks().forEach((track) => track.stop());
+    const activeStream = webcamStreamRef.current;
+    if (activeStream) {
+      activeStream.getTracks().forEach((track) => track.stop());
+      webcamStreamRef.current = null;
       setWebcamStream(null);
     }
   };
@@ -108,6 +127,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
         audio: false,
       });
+      webcamStreamRef.current = stream;
       setWebcamStream(stream);
       setMirrorMode('camera_live');
       setIsCameraStarting(false);
@@ -171,6 +191,8 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
       fitAnalysisSummary: fitAnalysis
         ? `${fitAnalysis.verdict} (${fitAnalysis.fitScore}% match). ${fitAnalysis.notes[0] || ''}`
         : 'Virtual studio preview recorded.',
+      garmentModelType: selected.modelType,
+      imageUrl: selected.imageUrl,
       userMeasurementsSnapshot: {
         height: measurements.height,
         chest: measurements.chest,
@@ -196,53 +218,63 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-stone-900 text-white text-xs font-semibold tracking-wider uppercase">
-              Section 05
-            </span>
-            <span className="text-xs text-stone-500">Optical Virtual Interface</span>
+          <div className="flex items-center gap-2 mb-2 text-xs text-stone-500">
+            <span className="font-semibold text-stone-700 uppercase tracking-wider">Section 05</span>
+            <span aria-hidden="true">·</span>
+            <span>Optical Virtual Interface</span>
           </div>
           <h2 className="text-3xl font-serif-luxury font-medium text-stone-900 tracking-tight">
             MIRRORA Smart Virtual Mirror
           </h2>
           <p className="text-stone-600 text-sm mt-1 max-w-xl">
-            Preview the selected garment positioned on your body frame using either the interactive 3D virtual twin or your desktop camera feed.
+            Preview the selected garment in Virtual Studio mode or aligned automatically to your pose in live webcam view.
           </p>
         </div>
 
-        {/* Garment Selector Pill */}
-        {selected && (
-          <div className="flex items-center gap-3 p-1.5 pl-3 rounded-2xl bg-white border border-stone-200 shadow-xs self-start sm:self-auto">
-            <div className="flex items-center gap-2">
-              <span
-                className="w-3.5 h-3.5 rounded-full border border-stone-300"
-                style={{ backgroundColor: selected.currentColor.hex }}
-              />
-              <span className="text-xs font-semibold text-stone-800 line-clamp-1">
-                {selected.name}
-              </span>
-              <span className="px-1.5 py-0.5 text-[10px] rounded-md bg-stone-100 font-mono text-stone-600">
-                {selected.size}
-              </span>
-            </div>
+        {/* Garment Selector & Back to Wardrobe */}
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={onExitToDashboard}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 transition-colors shadow-xs whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Wardrobe</span>
+          </button>
 
-            <select
-              value={selected.id}
-              onChange={(e) => {
-                const found = garments.find((g) => g.id === e.target.value);
-                if (found) onSelectGarment(found);
-              }}
-              className="text-xs py-1 px-2 rounded-xl bg-stone-100 border-none font-medium text-stone-700 cursor-pointer focus:outline-none"
-              aria-label="Switch active mirror garment"
-            >
-              {garments.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+          {selected && (
+            <div className="flex items-center gap-3 p-1.5 pl-3 rounded-2xl bg-white border border-stone-200 shadow-xs">
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-3.5 h-3.5 rounded-full border border-stone-300 shrink-0"
+                  style={{ backgroundColor: selected.currentColor.hex }}
+                />
+                <span className="text-xs font-semibold text-stone-800 line-clamp-1 max-w-[160px]">
+                  {selected.name}
+                </span>
+                <span className="text-[11px] font-mono text-stone-500 tabular-nums">
+                  {selected.size}
+                </span>
+              </div>
+
+              <select
+                value={selected.id}
+                onChange={(e) => {
+                  const found = garments.find((g) => g.id === e.target.value);
+                  if (found) onSelectGarment(found);
+                }}
+                className="text-xs py-1 px-2 rounded-xl bg-stone-100 border-none font-medium text-stone-700 cursor-pointer focus:outline-none"
+                aria-label="Switch active mirror garment"
+              >
+                {garments.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Snapshot Confirmation Toast */}
@@ -275,44 +307,69 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         </div>
       )}
 
-      {/* Main Smart Mirror Surface */}
-      <div
-        ref={mirrorWrapperRef}
-        className="relative w-full rounded-3xl overflow-hidden border-8 border-stone-900 bg-stone-950 shadow-2xl flex flex-col justify-between"
-        style={{ minHeight: isFullscreen ? '100vh' : '620px' }}
-      >
-        {isMirrorActive ? (
-          <>
-            {/* Mirror 3D Canvas / Video Content */}
-            <div className="absolute inset-0">
-              <SmartMirror3D
-                garment={selected}
-                activeColor={
-                  selected?.currentColor || {
-                    name: 'Midnight Navy',
-                    hex: '#1C2541',
-                    finish: 'matte',
+      {/* Main Smart Mirror Surface & Live Calibration Sidebar */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        <div
+          ref={mirrorWrapperRef}
+          className="xl:col-span-9 relative w-full rounded-3xl overflow-hidden border-8 border-stone-900 bg-stone-950 shadow-2xl flex flex-col justify-between"
+          style={{ minHeight: isFullscreen ? '100vh' : '620px' }}
+        >
+          {isMirrorActive ? (
+            <>
+              {/* Mirror 3D Canvas / Video Content */}
+              <div className="absolute inset-0">
+                <SmartMirror3D
+                  garment={selected}
+                  activeColor={
+                    selected?.currentColor || {
+                      name: 'Midnight Navy',
+                      hex: '#1C2541',
+                      finish: 'matte',
+                    }
                   }
-                }
-                measurements={measurements}
-                mode={mirrorMode}
-                webcamStream={webcamStream}
-                showFitLandmarks={showFitLandmarks}
-                viewAngle={viewAngle}
-                onSnapshotCaptured={handleSnapshotCaptured}
-              />
-            </div>
+                  measurements={measurements}
+                  mode={mirrorMode}
+                  webcamStream={webcamStream}
+                  showFitLandmarks={showFitLandmarks}
+                  viewAngle={viewAngle}
+                  calibration={calibration}
+                  onSnapshotCaptured={handleSnapshotCaptured}
+                  onTrackingStatusChange={(status, conf) => {
+                    setTrackingStatus(status);
+                    if (conf !== undefined) setTrackingConfidence(conf);
+                  }}
+                />
+              </div>
 
             {/* Smart Mirror Ambient HUD Header */}
             <div className="relative z-20 p-6 flex flex-wrap items-center justify-between gap-4 pointer-events-none">
               <div className="flex items-center gap-3">
-                <div className="w-3 h-3 rounded-full bg-emerald-400 shadow-[0_0_10px_#34D399]" />
+                <div
+                  className={`w-3 h-3 rounded-full ${
+                    mirrorMode === 'camera_live'
+                      ? trackingStatus === 'body_detected'
+                        ? 'bg-emerald-400 shadow-[0_0_10px_#34D399]'
+                        : trackingStatus === 'tracking_lost'
+                        ? 'bg-red-400'
+                        : 'bg-amber-400'
+                      : 'bg-emerald-400 shadow-[0_0_10px_#34D399]'
+                  }`}
+                />
                 <div>
                   <h3 className="text-sm font-semibold text-white tracking-widest uppercase font-mono">
                     MIRRORA REFLECTION ENGINE
                   </h3>
                   <p className="text-[10px] text-stone-400 font-mono">
-                    {clockTime} • Ambient Lumens: 420 lx
+                    {clockTime} •{' '}
+                    {mirrorMode === 'camera_live'
+                      ? trackingStatus === 'initializing_ai'
+                        ? 'Loading MediaPipe AI...'
+                        : trackingStatus === 'body_detected'
+                        ? `Body Detected (${trackingConfidence}%)`
+                        : trackingStatus === 'tracking_lost'
+                        ? 'Tracking Lost'
+                        : 'Looking for Body...'
+                      : 'Virtual Studio Twin Active'}
                   </p>
                 </div>
               </div>
@@ -320,7 +377,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
               {/* Mode indicator & Sizing score pill */}
               <div className="flex items-center gap-2 pointer-events-auto">
                 {fitAnalysis && (
-                  <div className="px-3 py-1.5 rounded-full bg-stone-900/80 backdrop-blur-md border border-stone-700 text-stone-200 text-xs font-mono flex items-center gap-2">
+                  <div className="px-3 py-1.5 rounded-full bg-stone-900/85 border border-stone-700 text-stone-200 text-xs font-mono flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-indigo-400" />
                     <span>Fit Index: {fitAnalysis.fitScore}%</span>
                     <span className="text-[10px] text-stone-400 font-sans">
@@ -492,7 +549,158 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
               <span>Resume Virtual Mirror</span>
             </button>
           </div>
-        )}
+          )}
+        </div>
+
+        {/* Live Calibration Sidebar (Presentation Safety Net) */}
+        <aside className="xl:col-span-3 rounded-2xl bg-white border border-stone-200 p-5 shadow-xs flex flex-col justify-between space-y-5">
+          <div className="space-y-5">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-stone-700" />
+                <h3 className="text-sm font-semibold text-stone-900">
+                  Fit Calibration
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetCalibration}
+                className="text-[11px] font-medium text-stone-500 hover:text-stone-900 flex items-center gap-1 transition-colors"
+                title="Reset alignment sliders to defaults"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            </div>
+
+            {/* Slider 1: Vertical Offset */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="calVerticalOffset" className="font-medium text-stone-700">
+                  Vertical Offset
+                </label>
+                <span className="font-mono text-stone-900 font-semibold tabular-nums">
+                  {calibration.verticalOffset >= 0 ? '+' : ''}
+                  {calibration.verticalOffset.toFixed(2)} m
+                </span>
+              </div>
+              <input
+                id="calVerticalOffset"
+                type="range"
+                min={-0.6}
+                max={0.6}
+                step={0.02}
+                value={calibration.verticalOffset}
+                onChange={(e) =>
+                  setCalibration((prev) => ({
+                    ...prev,
+                    verticalOffset: parseFloat(e.target.value),
+                  }))
+                }
+                className="w-full accent-stone-900 cursor-pointer"
+              />
+              <div className="flex justify-between text-[10px] text-stone-400 font-mono">
+                <span>Lower (-0.60)</span>
+                <span>0.00</span>
+                <span>Higher (+0.60)</span>
+              </div>
+            </div>
+
+            {/* Slider 2: Scale Multiplier */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="calScaleMultiplier" className="font-medium text-stone-700">
+                  Scale Multiplier
+                </label>
+                <span className="font-mono text-stone-900 font-semibold tabular-nums">
+                  {calibration.scaleMultiplier.toFixed(2)}×
+                </span>
+              </div>
+              <input
+                id="calScaleMultiplier"
+                type="range"
+                min={0.5}
+                max={1.8}
+                step={0.05}
+                value={calibration.scaleMultiplier}
+                onChange={(e) =>
+                  setCalibration((prev) => ({
+                    ...prev,
+                    scaleMultiplier: parseFloat(e.target.value),
+                  }))
+                }
+                className="w-full accent-stone-900 cursor-pointer"
+              />
+              <div className="flex justify-between text-[10px] text-stone-400 font-mono">
+                <span>0.50×</span>
+                <span>1.00×</span>
+                <span>1.80×</span>
+              </div>
+            </div>
+
+            {/* Slider 3: Flip Orientation 180° */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="calFlipOrientation" className="font-medium text-stone-700">
+                  Flip Orientation 180°
+                </label>
+                <span className="font-mono text-stone-900 font-semibold tabular-nums">
+                  {calibration.flipOrientation180 ? '180°' : '0°'}
+                </span>
+              </div>
+              <input
+                id="calFlipOrientation"
+                type="range"
+                min={0}
+                max={180}
+                step={180}
+                value={calibration.flipOrientation180 ? 180 : 0}
+                onChange={(e) =>
+                  setCalibration((prev) => ({
+                    ...prev,
+                    flipOrientation180: parseInt(e.target.value, 10) === 180,
+                  }))
+                }
+                className="w-full accent-stone-900 cursor-pointer"
+              />
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalibration((prev) => ({ ...prev, flipOrientation180: false }))
+                  }
+                  className={`py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                    !calibration.flipOrientation180
+                      ? 'bg-stone-900 text-white border-stone-900'
+                      : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  0° Upright
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalibration((prev) => ({ ...prev, flipOrientation180: true }))
+                  }
+                  className={`py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                    calibration.flipOrientation180
+                      ? 'bg-stone-900 text-white border-stone-900'
+                      : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  180° Flipped
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-stone-100 space-y-2 text-[11px] text-stone-500 leading-relaxed">
+            <p className="font-medium text-stone-700">6-Landmark Body Articulation</p>
+            <p>
+              Locks the collar directly between shoulders (11 &amp; 12) with soft neck-cutout occlusion, warps torso perspective via hips (23 &amp; 24), bends sleeves independently with elbows (13 &amp; 14), and adapts edge lighting to your webcam feed.
+            </p>
+          </div>
+        </aside>
       </div>
 
       {/* Fit Insights & Prototype Engineering Notes */}
@@ -531,13 +739,13 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         <div className="md:col-span-5 p-5 rounded-2xl bg-stone-100/90 border border-stone-200 text-xs text-stone-600 space-y-2">
           <div className="flex items-center gap-2 font-semibold text-stone-900">
             <Info className="w-4 h-4 text-stone-600" />
-            <span>Prototype Reality & Simulation Boundaries</span>
+            <span>Prototype Reality &amp; Simulation Boundaries</span>
           </div>
           <p className="leading-relaxed text-[11px]">
-            <strong>What is real:</strong> True 3D PBR shader reflection, interactive orbit angles, instant color dye swaps, and user measurement anthropometric scaling.
+            <strong>What is real:</strong> Real showcase garment imagery and custom .glb rendering, luminance-preserving color tinting, 6-landmark MediaPipe mesh articulation, neck cutout occlusion, and webcam ambient lighting adaptation.
           </p>
           <p className="leading-relaxed text-[11px]">
-            <strong>What is simulated:</strong> Real-time body-tracked cloth collision physics over webcam video is a simulated demonstration. Simulated results are not tailoring-grade guarantees.
+            <strong>What is simulated:</strong> Articulated mesh deformation onto live camera video is a real-time visual preview prototype rather than full cloth physics or tailoring-grade physical fitting.
           </p>
         </div>
       </div>

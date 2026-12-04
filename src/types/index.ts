@@ -35,7 +35,8 @@ export interface GarmentItem {
   currentColor: GarmentColor;
   isSample: boolean;
   createdAt: string;
-  modelType: 'sample_procedural' | 'user_gltf';
+  modelType: 'image_showcase' | 'sample_procedural' | 'user_gltf';
+  imageUrl?: string;
   sampleModelId?: 'blazer' | 'overshirt' | 'trousers' | 'dress';
   filename?: string;
   filesize?: number;
@@ -52,6 +53,8 @@ export interface HistoryEntry {
   color: GarmentColor;
   mirrorMode: 'virtual_studio' | 'camera_live';
   fitAnalysisSummary: string;
+  garmentModelType?: GarmentItem['modelType'];
+  imageUrl?: string;
   userMeasurementsSnapshot?: {
     height: number;
     chest: number;

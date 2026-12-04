@@ -1,38 +1,58 @@
 import * as THREE from 'three';
 import { GarmentColor, GarmentMaterialFinish } from '../../types';
 
-// Procedural Fabric Textures (Normal Map & Cloth Weave Bump)
+// Procedural Fabric Textures (Fine Woven Twill Normal Map & Linen Basting Texture)
 let cachedNormalMap: THREE.CanvasTexture | null = null;
 let cachedLinenTexture: THREE.CanvasTexture | null = null;
 
+/**
+ * Generates a crisp, realistic micro-woven herringbone/twill normal map
+ * using finite-difference gradients of an interlocking warp/weft thread heightfield.
+ */
 export function getFabricNormalMap(): THREE.CanvasTexture {
   if (cachedNormalMap) return cachedNormalMap;
 
+  const size = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) return new THREE.CanvasTexture(canvas);
 
-  const imgData = ctx.createImageData(512, 512);
+  const heights = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Fine 2x2 twill weave pattern + subtle yarn irregularity
+      const u = (x / size) * Math.PI * 64;
+      const v = (y / size) * Math.PI * 64;
+      const warp = Math.sin(u) * 0.5;
+      const weft = Math.sin(v) * 0.5;
+      const twillPhase = ((x + y) % 8) < 4 ? 1 : -1;
+      const grain = Math.sin(x * 0.37 + y * 0.71) * 0.12;
+      heights[y * size + x] = (warp + weft) * 0.35 + twillPhase * 0.18 + grain;
+    }
+  }
+
+  const imgData = ctx.createImageData(size, size);
   const data = imgData.data;
+  const strength = 2.2;
 
-  // Generate woven twill micro-weave + organic cloth drape wrinkles
-  for (let y = 0; y < 512; y++) {
-    for (let x = 0; x < 512; x++) {
-      const idx = (y * 512 + x) * 4;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const ym = (y - 1 + size) % size;
+      const yp = (y + 1) % size;
 
-      // Fine diagonal textile weave
-      const twill = Math.sin((x + y) * 2.2) * 0.4 + Math.cos((x - y) * 2.2) * 0.4;
-      // Soft organic drape folds
-      const fold1 = Math.sin(x * 0.05 + Math.cos(y * 0.03) * 2.5) * 0.35;
-      const fold2 = Math.cos(y * 0.06 + Math.sin(x * 0.04) * 2.0) * 0.25;
-      const h = twill * 0.15 + fold1 + fold2;
+      const dx = (heights[y * size + xp] - heights[y * size + xm]) * strength;
+      const dy = (heights[yp * size + x] - heights[ym * size + x]) * strength;
+      const nz = 1.0;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + nz * nz);
 
-      // Normal map encoding: R=X, G=Y, B=Z
-      data[idx] = Math.min(255, Math.max(0, 128 + h * 65));
-      data[idx + 1] = Math.min(255, Math.max(0, 128 + h * 65));
-      data[idx + 2] = 235; // Dominant blue normal vector pointing outward
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(((-dx * invLen) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((-dy * invLen) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz * invLen) * 0.5 + 0.5) * 255);
       data[idx + 3] = 255;
     }
   }
@@ -41,7 +61,7 @@ export function getFabricNormalMap(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(5, 5);
+  tex.repeat.set(14, 14);
   tex.needsUpdate = true;
   cachedNormalMap = tex;
   return tex;
@@ -59,12 +79,19 @@ export function getMannequinLinenTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#EBE7DE';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle linen flecks and vertical tailoring basting lines
-  ctx.fillStyle = '#D6CEBE';
-  for (let i = 0; i < 4000; i++) {
+  // Subtle natural linen weave crosshatch
+  ctx.fillStyle = '#DFD9CC';
+  for (let i = 0; i < 512; i += 3) {
+    ctx.fillRect(i, 0, 1, 512);
+    ctx.fillRect(0, i, 512, 1);
+  }
+
+  // Subtle organic slub flecks
+  ctx.fillStyle = '#CFC7B4';
+  for (let i = 0; i < 3000; i++) {
     const rx = Math.random() * 512;
     const ry = Math.random() * 512;
-    ctx.fillRect(rx, ry, Math.random() * 2 + 0.5, Math.random() * 2 + 0.5);
+    ctx.fillRect(rx, ry, Math.random() * 2 + 0.5, 1);
   }
 
   // Tailor center seam guidelines
@@ -77,6 +104,7 @@ export function getMannequinLinenTexture(): THREE.CanvasTexture {
   ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1, 2);
@@ -94,45 +122,51 @@ export function createFabricMaterial(colorHex: string, finish: GarmentMaterialFi
     case 'silk':
       return new THREE.MeshPhysicalMaterial({
         color,
-        roughness: 0.28,
-        metalness: 0.06,
-        clearcoat: 0.8,
-        clearcoatRoughness: 0.18,
+        roughness: 0.30,
+        metalness: 0.04,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.28,
         sheen: 1.0,
-        sheenColor: color.clone().offsetHSL(0, 0, 0.2),
-        sheenRoughness: 0.35,
+        sheenColor: color.clone().offsetHSL(0, -0.05, 0.25),
+        sheenRoughness: 0.32,
         normalMap,
-        normalScale: new THREE.Vector2(0.3, 0.3),
+        normalScale: new THREE.Vector2(0.14, 0.14),
         side: THREE.DoubleSide,
       });
     case 'leather':
       return new THREE.MeshPhysicalMaterial({
         color,
-        roughness: 0.24,
-        metalness: 0.12,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.22,
+        roughness: 0.28,
+        metalness: 0.08,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.25,
         normalMap,
-        normalScale: new THREE.Vector2(0.7, 0.7),
+        normalScale: new THREE.Vector2(0.28, 0.28),
         side: THREE.DoubleSide,
       });
     case 'synthetic':
-      return new THREE.MeshStandardMaterial({
+      return new THREE.MeshPhysicalMaterial({
         color,
-        roughness: 0.42,
-        metalness: 0.2,
+        roughness: 0.45,
+        metalness: 0.12,
+        sheen: 0.4,
+        sheenColor: color.clone().offsetHSL(0, 0, 0.15),
+        sheenRoughness: 0.5,
         normalMap,
-        normalScale: new THREE.Vector2(0.5, 0.5),
+        normalScale: new THREE.Vector2(0.2, 0.2),
         side: THREE.DoubleSide,
       });
     case 'matte':
     default:
-      return new THREE.MeshStandardMaterial({
+      return new THREE.MeshPhysicalMaterial({
         color,
-        roughness: 0.85,
-        metalness: 0.03,
+        roughness: 0.86,
+        metalness: 0.02,
+        sheen: 0.65,
+        sheenColor: color.clone().offsetHSL(0, -0.08, 0.18),
+        sheenRoughness: 0.72,
         normalMap,
-        normalScale: new THREE.Vector2(0.5, 0.5),
+        normalScale: new THREE.Vector2(0.22, 0.22),
         side: THREE.DoubleSide,
       });
   }
@@ -140,54 +174,83 @@ export function createFabricMaterial(colorHex: string, finish: GarmentMaterialFi
 
 // Fine Sartorial Accent Materials
 const hornButtonMaterial = new THREE.MeshStandardMaterial({
-  color: 0x181412,
-  roughness: 0.28,
-  metalness: 0.2,
+  name: 'garment_trim_accent',
+  color: 0x1d1714,
+  roughness: 0.26,
+  metalness: 0.15,
+});
+
+const pearlButtonMaterial = new THREE.MeshPhysicalMaterial({
+  name: 'garment_trim_accent',
+  color: 0xf4f1ea,
+  roughness: 0.18,
+  metalness: 0.05,
+  clearcoat: 0.8,
+  iridescence: 0.5,
 });
 
 const threadMaterial = new THREE.MeshStandardMaterial({
+  name: 'garment_trim_accent',
   color: 0x8a7e72,
   roughness: 0.9,
 });
 
 const brassTrimMaterial = new THREE.MeshStandardMaterial({
+  name: 'garment_trim_accent',
   color: 0xc49a45,
   roughness: 0.25,
   metalness: 0.88,
 });
 
 const darkWoodMaterial = new THREE.MeshStandardMaterial({
+  name: 'garment_trim_accent',
   color: 0x2b1d14,
   roughness: 0.38,
   metalness: 0.05,
 });
 
 const satinSteelStandMaterial = new THREE.MeshStandardMaterial({
+  name: 'garment_trim_accent',
   color: 0x1a1a1e,
   roughness: 0.25,
   metalness: 0.85,
 });
 
-// Helper to build realistic 4-hole tailored horn button
-function createTailoredButton(radius = 0.026): THREE.Group {
-  const btnGroup = new THREE.Group();
+const innerLiningMaterial = new THREE.MeshStandardMaterial({
+  name: 'garment_lining_accent',
+  color: 0x14151a,
+  roughness: 0.55,
+  metalness: 0.08,
+  side: THREE.DoubleSide,
+});
 
-  // Button body with recessed rim
-  const bodyGeo = new THREE.CylinderGeometry(radius, radius * 0.95, 0.008, 24);
+const pocketSquareMaterial = new THREE.MeshPhysicalMaterial({
+  name: 'garment_trim_accent',
+  color: 0xf5f2eb,
+  roughness: 0.32,
+  sheen: 0.9,
+  sheenColor: new THREE.Color(0xffffff),
+  side: THREE.DoubleSide,
+});
+
+// Helper to build realistic 4-hole tailored horn or mother-of-pearl button
+function createTailoredButton(radius = 0.022, isPearl = false): THREE.Group {
+  const btnGroup = new THREE.Group();
+  const mat = isPearl ? pearlButtonMaterial : hornButtonMaterial;
+
+  const bodyGeo = new THREE.CylinderGeometry(radius, radius * 0.96, 0.006, 20);
   bodyGeo.rotateX(Math.PI / 2);
-  const body = new THREE.Mesh(bodyGeo, hornButtonMaterial);
+  const body = new THREE.Mesh(bodyGeo, mat);
   btnGroup.add(body);
 
-  // Recessed inner rim
-  const rimGeo = new THREE.TorusGeometry(radius * 0.72, 0.002, 6, 20);
-  const rim = new THREE.Mesh(rimGeo, hornButtonMaterial);
-  rim.position.z = 0.0045;
+  const rimGeo = new THREE.TorusGeometry(radius * 0.74, 0.0018, 6, 18);
+  const rim = new THREE.Mesh(rimGeo, mat);
+  rim.position.z = 0.0032;
   btnGroup.add(rim);
 
-  // Cross thread stitch in center
-  const stitchGeo = new THREE.BoxGeometry(radius * 0.5, 0.0025, 0.002);
+  const stitchGeo = new THREE.BoxGeometry(radius * 0.45, 0.002, 0.0015);
   const stitch1 = new THREE.Mesh(stitchGeo, threadMaterial);
-  stitch1.position.z = 0.0048;
+  stitch1.position.z = 0.0036;
   stitch1.rotation.z = Math.PI / 4;
   btnGroup.add(stitch1);
 
@@ -198,97 +261,340 @@ function createTailoredButton(radius = 0.026): THREE.Group {
   return btnGroup;
 }
 
-// Helper to build curved tailored sleeve using a 3D CatmullRom spline
-function createCurvedSleeve(
+/**
+ * Evaluates an anatomical human torso cross-section at a given ring & angle.
+ * theta = 0 is center front (+Z), ±PI/2 are sides (±X), PI is center back (-Z).
+ */
+interface TorsoRing {
+  y: number;
+  rx: number;        // half-width (left-right)
+  rz: number;        // half-depth (front-back)
+  zOffset?: number;  // posture S-curve offset in Z
+  chestBoost?: number; // subtle pectoral / bust projection
+  spineDip?: number;   // realistic center-back spine hollow
+  foldAmp?: number;    // subtle fabric gravity fold amplitude
+  foldFreq?: number;
+  frontGap?: number;   // half-angle opening at center front (in radians)
+  hemArch?: number;    // shirt-tail arch (higher on sides)
+  shoulderSlope?: number; // drops shoulders down smoothly at |sin(theta)| near 1
+}
+
+function sampleTorsoPoint(
+  ring: TorsoRing,
+  theta: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const sinT = Math.sin(theta);
+  const cosT = Math.cos(theta);
+
+  // Base anatomical rounded rectangle / super-ellipse torso contour (not a stiff circle!)
+  const absSin = Math.abs(sinT);
+  const absCos = Math.abs(cosT);
+  const superPow = 0.88; // Slight squaring at chest/back & shoulders
+  const sx = Math.sign(sinT) * Math.pow(absSin, superPow);
+  const cz = Math.sign(cosT) * Math.pow(absCos, superPow);
+
+  let rModX = ring.rx;
+  let rModZ = ring.rz;
+
+  // Front pectoral / chest fullness around theta ≈ ±0.48 rad
+  if (ring.chestBoost && cosT > 0) {
+    const pecL = Math.exp(-Math.pow((theta - 0.52) / 0.36, 2));
+    const pecR = Math.exp(-Math.pow((theta + 0.52) / 0.36, 2));
+    rModZ += ring.chestBoost * (pecL + pecR);
+  }
+
+  // Natural spine depression down the center back (theta near ±PI)
+  if (ring.spineDip && cosT < -0.3) {
+    const spineGauss = Math.exp(-Math.pow(sinT / 0.28, 2));
+    rModZ -= ring.spineDip * spineGauss;
+  }
+
+  // Gravity drape folds
+  let foldR = 0;
+  if (ring.foldAmp) {
+    const freq = ring.foldFreq ?? 10;
+    foldR = Math.sin(theta * freq + ring.y * 2.1) * ring.foldAmp;
+  }
+
+  const x = (rModX + foldR * 0.6) * sx;
+  const z = (ring.zOffset ?? 0) + (rModZ + foldR) * cz;
+
+  // Shoulder slope drop & shirt-tail hem curvature
+  let y = ring.y;
+  if (ring.shoulderSlope) {
+    // Drops smoothly toward acromion shoulder tips (|sinT| -> 1)
+    y -= ring.shoulderSlope * Math.pow(absSin, 1.8);
+  }
+  if (ring.hemArch) {
+    // Curves upward at the side seams (|sinT| -> 1)
+    y += ring.hemArch * Math.pow(absSin, 2.2);
+  }
+
+  out.set(x, y, z);
+  return out;
+}
+
+function buildContouredTorsoGeometry(
+  rings: TorsoRing[],
+  thetaSegments = 64,
+  offsetRadial = 0
+): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const vertices: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const tmp = new THREE.Vector3();
+
+  const numRings = rings.length;
+  for (let r = 0; r < numRings; r++) {
+    const ring = rings[r];
+    const v = r / (numRings - 1);
+    const gap = ring.frontGap ?? 0;
+    const thetaStart = gap;
+    const thetaSpan = Math.PI * 2 - gap * 2;
+
+    for (let s = 0; s <= thetaSegments; s++) {
+      const u = s / thetaSegments;
+      const theta = thetaStart + u * thetaSpan;
+      sampleTorsoPoint(ring, theta, tmp);
+
+      if (offsetRadial !== 0) {
+        const lenXZ = Math.hypot(tmp.x, tmp.z) || 1;
+        tmp.x += (tmp.x / lenXZ) * offsetRadial;
+        tmp.z += (tmp.z / lenXZ) * offsetRadial;
+      }
+
+      vertices.push(tmp.x, tmp.y, tmp.z);
+      uvs.push(u, v);
+    }
+  }
+
+  for (let r = 0; r < numRings - 1; r++) {
+    for (let s = 0; s < thetaSegments; s++) {
+      const a = r * (thetaSegments + 1) + s;
+      const b = (r + 1) * (thetaSegments + 1) + s;
+      const c = (r + 1) * (thetaSegments + 1) + (s + 1);
+      const d = r * (thetaSegments + 1) + (s + 1);
+
+      indices.push(a, b, d);
+      indices.push(b, c, d);
+    }
+  }
+
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a seamless anatomical tailored sleeve that merges cleanly into the torso shoulder
+ * without floating sphere caps or Roblox cylinder joints.
+ */
+function createTailoredSleeve(
   side: 'left' | 'right',
-  material: THREE.Material,
-  length = 0.88,
-  shoulderRadius = 0.17,
-  cuffRadius = 0.115
+  fabricMat: THREE.Material,
+  options: {
+    shoulderX: number;
+    shoulderY: number;
+    length: number;
+    rxTop: number;
+    rzTop: number;
+    rxCuff: number;
+    rzCuff: number;
+    outwardFlare: number;
+    elbowBendZ: number;
+    isShirtCuff?: boolean;
+    hasButtons?: boolean;
+  }
 ): THREE.Group {
   const group = new THREE.Group();
   const dir = side === 'left' ? -1 : 1;
 
-  // Natural ergonomic curved arm path: drops from shoulder, bends slightly forward at elbow, tapers to wrist
-  const points = [
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(dir * 0.12, -0.22, 0.02),
-    new THREE.Vector3(dir * 0.22, -0.48, 0.06), // Elbow forward bend
-    new THREE.Vector3(dir * 0.28, -0.72, 0.1),
-    new THREE.Vector3(dir * 0.32, -length, 0.12), // Wrist
-  ];
-  const curve = new THREE.CatmullRomCurve3(points);
+  // Path starts inside the shoulder scye and sweeps naturally down and forward at elbow
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(dir * (options.shoulderX - 0.07), options.shoulderY + 0.01, -0.01),
+    new THREE.Vector3(dir * (options.shoulderX + 0.025), options.shoulderY - 0.04, 0.0),
+    new THREE.Vector3(dir * (options.shoulderX + options.outwardFlare * 0.45), options.shoulderY - options.length * 0.38, 0.02),
+    new THREE.Vector3(dir * (options.shoulderX + options.outwardFlare * 0.72), options.shoulderY - options.length * 0.56, options.elbowBendZ),
+    new THREE.Vector3(dir * (options.shoulderX + options.outwardFlare * 0.92), options.shoulderY - options.length * 0.82, options.elbowBendZ + 0.03),
+    new THREE.Vector3(dir * (options.shoulderX + options.outwardFlare), options.shoulderY - options.length, options.elbowBendZ + 0.045),
+  ]);
 
-  // Generate tapered tube along curved path
-  const tubeGeo = new THREE.TubeGeometry(curve, 32, shoulderRadius, 18, false);
+  const lenSegs = 34;
+  const radSegs = 24;
+  const frames = curve.computeFrenetFrames(lenSegs, false);
 
-  // Taper radius along curve manually in vertex buffer
-  const pos = tubeGeo.attributes.position;
-  const radialSegments = 18;
-  const tubularSegments = 32;
+  const vertices: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
 
-  for (let i = 0; i <= tubularSegments; i++) {
-    const t = i / tubularSegments;
-    const rScale = (1 - t) + t * (cuffRadius / shoulderRadius);
-    const centerPoint = curve.getPoint(t);
+  for (let i = 0; i <= lenSegs; i++) {
+    const t = i / lenSegs;
+    const pt = curve.getPointAt(t);
+    const N = frames.normals[i];
+    const B = frames.binormals[i];
 
-    for (let j = 0; j <= radialSegments; j++) {
-      const vIndex = i * (radialSegments + 1) + j;
-      if (vIndex < pos.count) {
-        let vx = pos.getX(vIndex);
-        let vy = pos.getY(vIndex);
-        let vz = pos.getZ(vIndex);
+    // Smooth anatomical taper + sleeve cap taper at very top (t < 0.14)
+    const capTaper = t < 0.14 ? 0.82 + (t / 0.14) * 0.18 : 1.0;
+    // Slight cuff gather pinch just above shirt cuff
+    const cuffPinch = options.isShirtCuff && t > 0.88 && t < 0.94 ? 0.92 : 1.0;
+    const rx = THREE.MathUtils.lerp(options.rxTop, options.rxCuff, Math.pow(t, 0.85)) * capTaper * cuffPinch;
+    const rz = THREE.MathUtils.lerp(options.rzTop, options.rzCuff, Math.pow(t, 0.85)) * capTaper * cuffPinch;
 
-        // Vector from spine center to vertex
-        const dx = vx - centerPoint.x;
-        const dy = vy - centerPoint.y;
-        const dz = vz - centerPoint.z;
+    // Realistic horizontal elbow crease wrinkles around t = 0.48 - 0.62
+    const elbowZone = Math.exp(-Math.pow((t - 0.53) / 0.08, 2));
 
-        pos.setXYZ(
-          vIndex,
-          centerPoint.x + dx * rScale,
-          centerPoint.y + dy * rScale,
-          centerPoint.z + dz * rScale
-        );
-      }
+    for (let j = 0; j <= radSegs; j++) {
+      const u = j / radSegs;
+      const angle = u * Math.PI * 2;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+
+      const crease = elbowZone * Math.sin(t * 95) * 0.005 * (0.5 + 0.5 * Math.max(0, sinA));
+      const localR1 = (rx + crease) * cosA;
+      const localR2 = (rz + crease) * sinA;
+
+      const vx = pt.x + N.x * localR1 + B.x * localR2;
+      const vy = pt.y + N.y * localR1 + B.y * localR2;
+      const vz = pt.z + N.z * localR1 + B.z * localR2;
+
+      vertices.push(vx, vy, vz);
+      uvs.push(u * 2, t * 3);
     }
   }
-  tubeGeo.computeVertexNormals();
 
-  const sleeveMesh = new THREE.Mesh(tubeGeo, material);
+  for (let i = 0; i < lenSegs; i++) {
+    for (let j = 0; j < radSegs; j++) {
+      const a = i * (radSegs + 1) + j;
+      const b = (i + 1) * (radSegs + 1) + j;
+      const c = (i + 1) * (radSegs + 1) + (j + 1);
+      const d = i * (radSegs + 1) + (j + 1);
+      indices.push(a, b, d);
+      indices.push(b, c, d);
+    }
+  }
+
+  const sleeveGeo = new THREE.BufferGeometry();
+  sleeveGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  sleeveGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  sleeveGeo.setIndex(indices);
+  sleeveGeo.computeVertexNormals();
+
+  const sleeveMesh = new THREE.Mesh(sleeveGeo, fabricMat);
   sleeveMesh.castShadow = true;
+  sleeveMesh.receiveShadow = true;
   group.add(sleeveMesh);
 
-  // Sleeve Head Crown (Roped shoulder cap)
-  const shoulderCrownGeo = new THREE.SphereGeometry(shoulderRadius * 1.05, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.45);
-  shoulderCrownGeo.scale(1, 0.7, 1);
-  const crown = new THREE.Mesh(shoulderCrownGeo, material);
-  crown.position.set(0, 0.04, 0);
-  group.add(crown);
+  // Dark inner cuff lining disk recessed slightly inside the sleeve opening for realistic hollow look
+  const endPt = curve.getPointAt(1.0);
+  const endTangent = curve.getTangentAt(1.0);
+  const cuffPlugGeo = new THREE.CircleGeometry(Math.min(options.rxCuff, options.rzCuff) * 0.94, 20);
+  const cuffPlug = new THREE.Mesh(cuffPlugGeo, innerLiningMaterial);
+  cuffPlug.position.copy(endPt).addScaledVector(endTangent, -0.025);
+  cuffPlug.lookAt(endPt.clone().add(endTangent));
+  group.add(cuffPlug);
 
-  // Tailored cuff with 3 button kissing array
-  const cuffRingGeo = new THREE.TorusGeometry(cuffRadius * 1.02, 0.008, 8, 20);
-  const cuffRing = new THREE.Mesh(cuffRingGeo, material);
-  const endPoint = points[points.length - 1];
-  cuffRing.position.copy(endPoint);
-  cuffRing.rotation.x = Math.PI / 2;
-  group.add(cuffRing);
-
-  // 3 small cuff buttons
-  for (let b = 0; b < 3; b++) {
-    const btn = createTailoredButton(0.014);
-    btn.position.set(endPoint.x + dir * 0.015, endPoint.y + 0.04 + b * 0.035, endPoint.z + 0.08);
-    btn.rotation.y = dir * 0.4;
-    group.add(btn);
+  // Optional kissing cuff buttons on outer wrist
+  if (options.hasButtons) {
+    for (let b = 0; b < 3; b++) {
+      const btn = createTailoredButton(0.011, false);
+      const tBtn = 0.95 - b * 0.036;
+      const bp = curve.getPointAt(tBtn);
+      btn.position.set(bp.x + dir * (options.rxCuff * 0.95), bp.y, bp.z + 0.02);
+      btn.rotation.y = dir * (Math.PI * 0.44);
+      group.add(btn);
+    }
   }
 
   return group;
 }
 
 /**
+ * Helper: Creates a curved contoured pocket flap or patch pocket sitting flush against torso curvature
+ */
+function createContouredPatch(
+  rings: TorsoRing[],
+  yTop: number,
+  yBot: number,
+  thetaCenter: number,
+  thetaHalfWidth: number,
+  offsetOut: number,
+  material: THREE.Material
+): THREE.Mesh {
+  const geo = new THREE.BufferGeometry();
+  const vertices: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const tmp = new THREE.Vector3();
+
+  // Interpolate ring profile at a given y
+  const sampleAtY = (yVal: number, theta: number): THREE.Vector3 => {
+    for (let i = 0; i < rings.length - 1; i++) {
+      const r0 = rings[i];
+      const r1 = rings[i + 1];
+      if ((yVal <= r0.y && yVal >= r1.y) || (yVal >= r0.y && yVal <= r1.y)) {
+        const t = (yVal - r0.y) / (r1.y - r0.y || 1);
+        const interp: TorsoRing = {
+          y: yVal,
+          rx: THREE.MathUtils.lerp(r0.rx, r1.rx, t),
+          rz: THREE.MathUtils.lerp(r0.rz, r1.rz, t),
+          zOffset: THREE.MathUtils.lerp(r0.zOffset ?? 0, r1.zOffset ?? 0, t),
+          chestBoost: THREE.MathUtils.lerp(r0.chestBoost ?? 0, r1.chestBoost ?? 0, t),
+          spineDip: THREE.MathUtils.lerp(r0.spineDip ?? 0, r1.spineDip ?? 0, t),
+        };
+        sampleTorsoPoint(interp, theta, tmp);
+        const len = Math.hypot(tmp.x, tmp.z) || 1;
+        tmp.x += (tmp.x / len) * offsetOut;
+        tmp.z += (tmp.z / len) * offsetOut;
+        return tmp.clone();
+      }
+    }
+    sampleTorsoPoint(rings[0], theta, tmp);
+    return tmp.clone();
+  };
+
+  const rows = 6;
+  const cols = 10;
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows;
+    const y = THREE.MathUtils.lerp(yTop, yBot, v);
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const theta = thetaCenter + (u - 0.5) * 2 * thetaHalfWidth;
+      const p = sampleAtY(y, theta);
+      vertices.push(p.x, p.y, p.z);
+      uvs.push(u, v);
+    }
+  }
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * (cols + 1) + c;
+      const b = (r + 1) * (cols + 1) + c;
+      const d = r * (cols + 1) + (c + 1);
+      const e = (r + 1) * (cols + 1) + (c + 1);
+      indices.push(a, b, d);
+      indices.push(b, e, d);
+    }
+  }
+
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.castShadow = true;
+  return mesh;
+}
+
+/**
  * 1. ATELIER TAILORED BLAZER
- * Built with realistic curved shoulder slopes, tailored waist suppression,
- * soft rolled notch lapels, slanted flap pockets, curved quarters, and horn buttons.
+ * Anatomical Italian-cut jacket with sculpted chest fullness, waist suppression,
+ * contoured rolled notch lapels lying naturally on the chest, dark satin inner lining,
+ * seamless set-in sleeves with kissing buttons, welt breast pocket + pocket square, and cutaway front quarters.
  */
 export function buildProceduralBlazer(color: GarmentColor): THREE.Group {
   const group = new THREE.Group();
@@ -296,138 +602,184 @@ export function buildProceduralBlazer(color: GarmentColor): THREE.Group {
   const fabricMat = createFabricMaterial(color.hex, color.finish);
   fabricMat.name = 'garment_fabric_primary';
 
-  // 1. Contoured Torso with Waist Suppression & Flared Quarters
-  const torsoSplinePoints: THREE.Vector2[] = [
-    new THREE.Vector2(0.24, 0.52), // Neckline
-    new THREE.Vector2(0.44, 0.44), // Chest
-    new THREE.Vector2(0.45, 0.3),  // Mid chest
-    new THREE.Vector2(0.39, 0.1),  // Suppressed waist (tailored taper)
-    new THREE.Vector2(0.42, -0.12), // Hip curve
-    new THREE.Vector2(0.46, -0.36), // Bottom hem flare
-    new THREE.Vector2(0.44, -0.42), // Hem tuck
+  // Torso anatomical profile from neck collar stand down to curved cutaway hem
+  const torsoRings: TorsoRing[] = [
+    { y: 0.51, rx: 0.142, rz: 0.128, zOffset: -0.02, frontGap: 0.36 },                            // Neck opening
+    { y: 0.46, rx: 0.295, rz: 0.195, zOffset: -0.014, frontGap: 0.28, shoulderSlope: 0.055 },       // Clavicle / Yoke slope
+    { y: 0.36, rx: 0.365, rz: 0.238, zOffset: -0.004, chestBoost: 0.022, spineDip: 0.018, frontGap: 0.18, shoulderSlope: 0.03 }, // Upper Chest / Armhole top
+    { y: 0.23, rx: 0.372, rz: 0.248, zOffset: 0.006, chestBoost: 0.025, spineDip: 0.022, frontGap: 0.11 }, // Full Chest
+    { y: 0.10, rx: 0.342, rz: 0.228, zOffset: 0.008, spineDip: 0.024, frontGap: 0.04 },            // Upper Waist taper
+    { y: -0.03, rx: 0.332, rz: 0.220, zOffset: 0.005, spineDip: 0.02, frontGap: 0.0 },            // Closed Button 1 Waist
+    { y: -0.18, rx: 0.362, rz: 0.238, zOffset: -0.005, spineDip: 0.016, frontGap: 0.01 },          // Button 2 Hip
+    { y: -0.35, rx: 0.382, rz: 0.250, zOffset: -0.01, frontGap: 0.10 },                           // Front cutaway curve
+    { y: -0.44, rx: 0.386, rz: 0.254, zOffset: -0.012, frontGap: 0.20 },                           // Bottom hem
   ];
 
-  // Lathe open front curve (-150° to +150° leaving 60° open front for lapel closure)
-  const torsoGeo = new THREE.LatheGeometry(torsoSplinePoints, 36, -Math.PI * 0.85, Math.PI * 1.7);
-  torsoGeo.computeVertexNormals();
-  const torso = new THREE.Mesh(torsoGeo, fabricMat);
-  torso.position.set(0, 0, 0);
-  torso.castShadow = true;
-  torso.receiveShadow = true;
-  group.add(torso);
+  // Outer tailored wool shell
+  const outerGeo = buildContouredTorsoGeometry(torsoRings, 64);
+  const outerMesh = new THREE.Mesh(outerGeo, fabricMat);
+  outerMesh.castShadow = true;
+  outerMesh.receiveShadow = true;
+  group.add(outerMesh);
 
-  // 2. Rolled Tailored Lapels (Notch Lapel with collar roll)
-  const leftLapelShape = new THREE.Shape();
-  leftLapelShape.moveTo(0, 0.54);     // High neck
-  leftLapelShape.lineTo(0.12, 0.44);   // Collar top
-  leftLapelShape.lineTo(0.22, 0.28);   // Upper lapel peak
-  leftLapelShape.lineTo(0.16, 0.24);   // Notch indent
-  leftLapelShape.lineTo(0.24, 0.18);   // Lower lapel point
-  leftLapelShape.lineTo(0.16, -0.04);  // Roll point
-  leftLapelShape.lineTo(0.04, -0.22);  // Button gorge
-  leftLapelShape.lineTo(0, -0.38);     // Front hem curve
-  leftLapelShape.closePath();
+  // Inner dark satin lining (inset 7mm inside)
+  const liningGeo = buildContouredTorsoGeometry(torsoRings, 56, -0.007);
+  const liningMesh = new THREE.Mesh(liningGeo, innerLiningMaterial);
+  group.add(liningMesh);
 
-  const lapelExtrudeSettings = {
-    depth: 0.016,
-    bevelEnabled: true,
-    bevelSegments: 4,
-    steps: 2,
-    bevelSize: 0.008,
-    bevelThickness: 0.008,
+  // Subtle folded collar band wrapping cleanly around the neck (y = 0.49 to 0.55)
+  const collarRings: TorsoRing[] = [
+    { y: 0.55, rx: 0.140, rz: 0.128, zOffset: -0.022, frontGap: 0.48 },
+    { y: 0.515, rx: 0.154, rz: 0.140, zOffset: -0.020, frontGap: 0.40 },
+    { y: 0.485, rx: 0.170, rz: 0.155, zOffset: -0.018, frontGap: 0.36 },
+  ];
+  const collarGeo = buildContouredTorsoGeometry(collarRings, 40, 0.003);
+  const collarMesh = new THREE.Mesh(collarGeo, fabricMat);
+  collarMesh.castShadow = true;
+  group.add(collarMesh);
+
+  // Contoured Rolled Notch Lapels lying flush over chest curvature
+  const buildContouredLapel = (side: 'left' | 'right'): THREE.Mesh => {
+    const dir = side === 'left' ? -1 : 1;
+    const lapelProfile = [
+      { y: 0.475, tInner: 0.34, tOuter: 0.54 }, // Collar gorge join
+      { y: 0.395, tInner: 0.24, tOuter: 0.62 }, // Upper peak
+      { y: 0.335, tInner: 0.18, tOuter: 0.50 }, // Notch indent
+      { y: 0.265, tInner: 0.13, tOuter: 0.55 }, // Lower lapel point
+      { y: 0.155, tInner: 0.07, tOuter: 0.32 }, // Mid roll
+      { y: 0.030, tInner: 0.02, tOuter: 0.13 }, // Top button gorge
+    ];
+
+    const geo = new THREE.BufferGeometry();
+    const verts: number[] = [];
+    const uvs: number[] = [];
+    const idx: number[] = [];
+    const tmp = new THREE.Vector3();
+
+    const getChestPoint = (yVal: number, theta: number): THREE.Vector3 => {
+      for (let i = 0; i < torsoRings.length - 1; i++) {
+        const r0 = torsoRings[i];
+        const r1 = torsoRings[i + 1];
+        if (yVal <= r0.y && yVal >= r1.y) {
+          const f = (yVal - r0.y) / (r1.y - r0.y || 1);
+          const interp: TorsoRing = {
+            y: yVal,
+            rx: THREE.MathUtils.lerp(r0.rx, r1.rx, f),
+            rz: THREE.MathUtils.lerp(r0.rz, r1.rz, f),
+            zOffset: THREE.MathUtils.lerp(r0.zOffset ?? 0, r1.zOffset ?? 0, f),
+            chestBoost: THREE.MathUtils.lerp(r0.chestBoost ?? 0, r1.chestBoost ?? 0, f),
+          };
+          sampleTorsoPoint(interp, theta, tmp);
+          const len = Math.hypot(tmp.x, tmp.z) || 1;
+          tmp.x += (tmp.x / len) * 0.010;
+          tmp.z += (tmp.z / len) * 0.012;
+          return tmp.clone();
+        }
+      }
+      sampleTorsoPoint(torsoRings[1], theta, tmp);
+      return tmp.clone();
+    };
+
+    const cols = 4;
+    for (let r = 0; r < lapelProfile.length; r++) {
+      const row = lapelProfile[r];
+      const v = r / (lapelProfile.length - 1);
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        const theta = dir * THREE.MathUtils.lerp(row.tInner, row.tOuter, u);
+        const p = getChestPoint(row.y, theta);
+        const arch = Math.sin(u * Math.PI) * 0.007;
+        p.z += arch;
+        verts.push(p.x, p.y, p.z);
+        uvs.push(u, v);
+      }
+    }
+
+    for (let r = 0; r < lapelProfile.length - 1; r++) {
+      for (let c = 0; c < cols; c++) {
+        const a = r * (cols + 1) + c;
+        const b = (r + 1) * (cols + 1) + c;
+        const d = r * (cols + 1) + (c + 1);
+        const e = (r + 1) * (cols + 1) + (c + 1);
+        if (side === 'left') {
+          idx.push(a, d, b);
+          idx.push(b, d, e);
+        } else {
+          idx.push(a, b, d);
+          idx.push(b, e, d);
+        }
+      }
+    }
+
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, fabricMat);
+    mesh.castShadow = true;
+    return mesh;
   };
 
-  const leftLapelGeo = new THREE.ExtrudeGeometry(leftLapelShape, lapelExtrudeSettings);
-  const leftLapel = new THREE.Mesh(leftLapelGeo, fabricMat);
-  leftLapel.position.set(-0.21, 0.02, 0.35);
-  leftLapel.rotation.y = -0.22;
-  leftLapel.rotation.z = -0.02;
-  leftLapel.castShadow = true;
-  group.add(leftLapel);
+  group.add(buildContouredLapel('left'));
+  group.add(buildContouredLapel('right'));
 
-  // Right Lapel (Mirrored)
-  const rightLapel = leftLapel.clone();
-  rightLapel.position.set(0.21, 0.02, 0.35);
-  rightLapel.rotation.y = 0.22;
-  rightLapel.scale.x = -1;
-  group.add(rightLapel);
+  // Seamless Set-In Tailored Sleeves nestled cleanly under the shoulder slope
+  const sleeveOpts = {
+    shoulderX: 0.34,
+    shoulderY: 0.295,
+    length: 0.72,
+    rxTop: 0.095,
+    rzTop: 0.118,
+    rxCuff: 0.082,
+    rzCuff: 0.086,
+    outwardFlare: 0.175,
+    elbowBendZ: 0.070,
+    hasButtons: true,
+  };
+  group.add(createTailoredSleeve('left', fabricMat, sleeveOpts));
+  group.add(createTailoredSleeve('right', fabricMat, sleeveOpts));
 
-  // 3. Ergonomic Draped Curved Sleeves
-  const leftSleeve = createCurvedSleeve('left', fabricMat, 0.88, 0.17, 0.12);
-  leftSleeve.position.set(-0.39, 0.40, 0);
-  leftSleeve.rotation.z = 0.18;
-  group.add(leftSleeve);
+  // Contoured Hip Flap Pockets hugging front hip curvature
+  group.add(createContouredPatch(torsoRings, -0.14, -0.19, -0.64, 0.24, 0.011, fabricMat));
+  group.add(createContouredPatch(torsoRings, -0.14, -0.19, 0.64, 0.24, 0.011, fabricMat));
 
-  const rightSleeve = createCurvedSleeve('right', fabricMat, 0.88, 0.17, 0.12);
-  rightSleeve.position.set(0.39, 0.40, 0);
-  rightSleeve.rotation.z = -0.18;
-  group.add(rightSleeve);
+  // Curved Welt Breast Pocket + Crisp White Silk Pocket Square
+  group.add(createContouredPatch(torsoRings, 0.24, 0.215, 0.56, 0.16, 0.012, fabricMat));
 
-  // 4. Slanted Flap Pockets
-  const pocketShape = new THREE.Shape();
-  pocketShape.moveTo(-0.1, -0.025);
-  pocketShape.lineTo(0.1, -0.025);
-  pocketShape.lineTo(0.095, 0.025);
-  pocketShape.lineTo(-0.095, 0.025);
-  pocketShape.closePath();
-
-  const pocketExtrude = new THREE.ExtrudeGeometry(pocketShape, {
-    depth: 0.018,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    bevelSize: 0.004,
-    bevelThickness: 0.004,
-  });
-
-  const leftPocket = new THREE.Mesh(pocketExtrude, fabricMat);
-  leftPocket.position.set(-0.28, -0.18, 0.36);
-  leftPocket.rotation.y = -0.32;
-  leftPocket.rotation.z = -0.08; // Sartorial slanted pocket angle
-  group.add(leftPocket);
-
-  const rightPocket = leftPocket.clone();
-  rightPocket.position.set(0.28, -0.18, 0.36);
-  rightPocket.rotation.y = 0.32;
-  rightPocket.rotation.z = 0.08;
-  rightPocket.scale.x = -1;
-  group.add(rightPocket);
-
-  // 5. Welt Breast Pocket with Silk Pocket Square
-  const breastPocketGeo = new THREE.BoxGeometry(0.12, 0.02, 0.01);
-  const breastPocket = new THREE.Mesh(breastPocketGeo, fabricMat);
-  breastPocket.position.set(-0.21, 0.18, 0.41);
-  breastPocket.rotation.y = -0.22;
-  breastPocket.rotation.z = 0.06;
-  group.add(breastPocket);
-
-  // Pocket square peak
-  const silkSquareGeo = new THREE.ConeGeometry(0.032, 0.045, 3);
-  silkSquareGeo.rotateX(Math.PI);
-  const silkSquareMat = new THREE.MeshPhysicalMaterial({
-    color: 0xf5f3ee,
-    roughness: 0.25,
-    clearcoat: 0.6,
-  });
-  const pocketSquare = new THREE.Mesh(silkSquareGeo, silkSquareMat);
-  pocketSquare.position.set(-0.21, 0.205, 0.415);
-  pocketSquare.rotation.z = 0.2;
+  const sqShape = new THREE.Shape();
+  sqShape.moveTo(-0.042, 0);
+  sqShape.lineTo(-0.015, 0.032);
+  sqShape.lineTo(0.01, 0.018);
+  sqShape.lineTo(0.038, 0.026);
+  sqShape.lineTo(0.042, 0);
+  sqShape.closePath();
+  const sqGeo = new THREE.ShapeGeometry(sqShape);
+  const pocketSquare = new THREE.Mesh(sqGeo, pocketSquareMaterial);
+  pocketSquare.position.set(0.185, 0.238, 0.238);
+  pocketSquare.rotation.y = 0.46;
+  pocketSquare.rotation.z = -0.05;
   group.add(pocketSquare);
 
-  // 6. Tailored Horn Front Buttons
-  for (let i = 0; i < 2; i++) {
-    const btn = createTailoredButton(0.024);
-    btn.position.set(0.01, -0.04 - i * 0.16, 0.44);
+  // Two Tailored Horn Front Closure Buttons
+  const btnPositions = [
+    { y: -0.03, z: 0.232 },
+    { y: -0.18, z: 0.244 },
+  ];
+  btnPositions.forEach((pos) => {
+    const btn = createTailoredButton(0.020, false);
+    btn.position.set(0.0, pos.y, pos.z);
     group.add(btn);
-  }
+  });
 
-  group.position.y = 0.05;
+  group.position.y = 0.04;
   return group;
 }
 
 /**
  * 2. MINIMALIST LINEN OVERSHIRT
- * Built with realistic camp collar, relaxed chest drape folds, curved shirt-tail hem,
- * pleated cuffs, chest patch pocket, and organic shell buttons.
+ * Relaxed camp-collar overshirt with natural vertical linen drape,
+ * sculpted open collar hugging clavicles, front button placket,
+ * curved shirttail hem, chest patch pocket, and barrel-cuff sleeves.
  */
 export function buildProceduralOvershirt(color: GarmentColor): THREE.Group {
   const group = new THREE.Group();
@@ -435,97 +787,81 @@ export function buildProceduralOvershirt(color: GarmentColor): THREE.Group {
   const fabricMat = createFabricMaterial(color.hex, color.finish);
   fabricMat.name = 'garment_fabric_primary';
 
-  // 1. Relaxed Boxy Shirt Body with natural gravity drape ripples
-  const shirtPoints: THREE.Vector2[] = [
-    new THREE.Vector2(0.24, 0.48), // Neckline
-    new THREE.Vector2(0.44, 0.42), // Sloping drop shoulders
-    new THREE.Vector2(0.45, 0.2),  // Chest
-    new THREE.Vector2(0.44, -0.05), // Relaxed straight waist
-    new THREE.Vector2(0.45, -0.32), // Low hip
-    new THREE.Vector2(0.43, -0.42), // Curved hem
+  const shirtRings: TorsoRing[] = [
+    { y: 0.50, rx: 0.145, rz: 0.130, zOffset: -0.02, frontGap: 0.26 },
+    { y: 0.44, rx: 0.305, rz: 0.205, zOffset: -0.01, frontGap: 0.18, shoulderSlope: 0.052 },
+    { y: 0.35, rx: 0.375, rz: 0.242, zOffset: 0.0, chestBoost: 0.016, spineDip: 0.012, frontGap: 0.06, shoulderSlope: 0.03 },
+    { y: 0.18, rx: 0.372, rz: 0.240, zOffset: 0.005, foldAmp: 0.005, foldFreq: 8, spineDip: 0.012, frontGap: 0.0 },
+    { y: -0.04, rx: 0.368, rz: 0.238, zOffset: 0.004, foldAmp: 0.008, foldFreq: 9, frontGap: 0.0 },
+    { y: -0.26, rx: 0.382, rz: 0.248, zOffset: 0.0, foldAmp: 0.011, foldFreq: 10, frontGap: 0.0, hemArch: 0.035 },
+    { y: -0.43, rx: 0.386, rz: 0.252, zOffset: -0.004, foldAmp: 0.013, foldFreq: 10, frontGap: 0.02, hemArch: 0.075 },
   ];
 
-  const shirtGeo = new THREE.LatheGeometry(shirtPoints, 36);
-  // Add subtle vertical drape wave to vertices
-  const pos = shirtGeo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const angle = Math.atan2(z, x);
-    // Subtle linen vertical drape wrinkles
-    const ripple = Math.sin(angle * 8 + y * 2.5) * 0.014 * (1.0 - (y + 0.42) / 0.9);
-    pos.setX(i, x + Math.cos(angle) * ripple);
-    pos.setZ(i, z + Math.sin(angle) * ripple);
-  }
-  shirtGeo.computeVertexNormals();
+  // Outer washed linen body
+  const shirtGeo = buildContouredTorsoGeometry(shirtRings, 64);
+  const shirtMesh = new THREE.Mesh(shirtGeo, fabricMat);
+  shirtMesh.castShadow = true;
+  shirtMesh.receiveShadow = true;
+  group.add(shirtMesh);
 
-  const shirtBody = new THREE.Mesh(shirtGeo, fabricMat);
-  shirtBody.castShadow = true;
-  group.add(shirtBody);
+  // Dark inner fabric shadow inside neck & shirttail hem
+  const innerGeo = buildContouredTorsoGeometry(shirtRings, 48, -0.005);
+  const innerMesh = new THREE.Mesh(innerGeo, innerLiningMaterial);
+  group.add(innerMesh);
 
-  // 2. Open Camp Collar (Lays flat and wide over clavicles)
-  const collarShape = new THREE.Shape();
-  collarShape.moveTo(-0.24, 0.48);
-  collarShape.lineTo(-0.16, 0.38);
-  collarShape.lineTo(-0.06, 0.28);
-  collarShape.lineTo(0.06, 0.28);
-  collarShape.lineTo(0.16, 0.38);
-  collarShape.lineTo(0.24, 0.48);
-  collarShape.lineTo(0, 0.52);
-  collarShape.closePath();
+  // Soft Collar Stand around back & sides of neck
+  const collarStandRings: TorsoRing[] = [
+    { y: 0.545, rx: 0.142, rz: 0.130, zOffset: -0.022, frontGap: 0.40 },
+    { y: 0.495, rx: 0.158, rz: 0.144, zOffset: -0.020, frontGap: 0.28 },
+  ];
+  group.add(new THREE.Mesh(buildContouredTorsoGeometry(collarStandRings, 40, 0.003), fabricMat));
 
-  const collarGeo = new THREE.ExtrudeGeometry(collarShape, {
-    depth: 0.015,
-    bevelEnabled: true,
-    bevelSegments: 3,
-    bevelSize: 0.006,
-    bevelThickness: 0.006,
-  });
-  const collar = new THREE.Mesh(collarGeo, fabricMat);
-  collar.position.set(0, 0, 0.32);
-  collar.rotation.x = 0.25;
-  group.add(collar);
+  // Folded Open Camp Collar flaps hugging collarbone contour seamlessly
+  group.add(createContouredPatch(shirtRings, 0.48, 0.37, -0.44, 0.28, 0.011, fabricMat));
+  group.add(createContouredPatch(shirtRings, 0.48, 0.37, 0.44, 0.28, 0.011, fabricMat));
 
-  // 3. Front Center Button Placket
-  const placketGeo = new THREE.BoxGeometry(0.065, 0.88, 0.018);
-  const placket = new THREE.Mesh(placketGeo, fabricMat);
-  placket.position.set(0, 0.02, 0.45);
-  group.add(placket);
+  // Contoured Front Button Placket strip down center front
+  group.add(createContouredPatch(shirtRings, 0.35, -0.41, 0.0, 0.095, 0.009, fabricMat));
 
-  // 4. Relaxed Sleeves with Cuff Pleats
-  const leftSleeve = createCurvedSleeve('left', fabricMat, 0.84, 0.175, 0.13);
-  leftSleeve.position.set(-0.39, 0.38, 0);
-  leftSleeve.rotation.z = 0.20;
-  group.add(leftSleeve);
+  // Minimalist Patch Chest Pocket with angled bevel
+  group.add(createContouredPatch(shirtRings, 0.25, 0.07, 0.55, 0.21, 0.010, fabricMat));
 
-  const rightSleeve = createCurvedSleeve('right', fabricMat, 0.84, 0.175, 0.13);
-  rightSleeve.position.set(0.39, 0.38, 0);
-  rightSleeve.rotation.z = -0.20;
-  group.add(rightSleeve);
+  // Relaxed Tailored Sleeves aligned cleanly with dropped shoulder yoke
+  const sleeveOpts = {
+    shoulderX: 0.35,
+    shoulderY: 0.275,
+    length: 0.69,
+    rxTop: 0.10,
+    rzTop: 0.122,
+    rxCuff: 0.086,
+    rzCuff: 0.086,
+    outwardFlare: 0.185,
+    elbowBendZ: 0.060,
+    isShirtCuff: true,
+    hasButtons: false,
+  };
+  group.add(createTailoredSleeve('left', fabricMat, sleeveOpts));
+  group.add(createTailoredSleeve('right', fabricMat, sleeveOpts));
 
-  // 5. Minimalist Patch Chest Pocket
-  const pocketGeo = new THREE.BoxGeometry(0.15, 0.17, 0.014);
-  const pocket = new THREE.Mesh(pocketGeo, fabricMat);
-  pocket.position.set(-0.2, 0.14, 0.44);
-  pocket.rotation.y = -0.18;
-  group.add(pocket);
-
-  // 6. Natural Iridescent Shell Buttons (4 down the front)
-  for (let i = 0; i < 4; i++) {
-    const btn = createTailoredButton(0.018);
-    btn.position.set(0, 0.28 - i * 0.17, 0.465);
+  // 5 Organic Mother-of-Pearl Front Buttons
+  const tmp = new THREE.Vector3();
+  const btnYs = [0.29, 0.13, -0.03, -0.19, -0.35];
+  btnYs.forEach((by, idx) => {
+    const r = shirtRings[Math.min(idx + 2, shirtRings.length - 1)];
+    sampleTorsoPoint(r, 0, tmp);
+    const btn = createTailoredButton(0.016, true);
+    btn.position.set(0, by, tmp.z + 0.014);
     group.add(btn);
-  }
+  });
 
-  group.position.y = 0.04;
+  group.position.y = 0.05;
   return group;
 }
 
 /**
  * 3. STRUCTURED PLEATED TROUSERS
- * Built with tailored waistband, side tabs, front knife pleats,
- * crisp center crease line, gentle knee drape, and tailored cuff breaks.
+ * Continuous bifurcated pelvic block -> tailored legs with double front knife pleats,
+ * sharp vertical front creases, brass side-tab adjusters, and turned-up cuffs.
  */
 export function buildProceduralTrousers(color: GarmentColor): THREE.Group {
   const group = new THREE.Group();
@@ -533,101 +869,149 @@ export function buildProceduralTrousers(color: GarmentColor): THREE.Group {
   const fabricMat = createFabricMaterial(color.hex, color.finish);
   fabricMat.name = 'garment_fabric_primary';
 
-  // 1. High-Waisted Tailored Waistband with Curved Seat
-  const waistPoints: THREE.Vector2[] = [
-    new THREE.Vector2(0.38, 0.54), // Top waistband
-    new THREE.Vector2(0.39, 0.44), // Waistband seam
-    new THREE.Vector2(0.41, 0.24), // High hip
-    new THREE.Vector2(0.43, 0.05), // Full pelvic seat
-    new THREE.Vector2(0.41, -0.08), // Crotch fork level
+  // 1. Tailored Waistband & Contoured Pelvic Block (y = 0.53 down to smooth bifurcated saddle y = 0.05)
+  const waistRings: TorsoRing[] = [
+    { y: 0.53, rx: 0.305, rz: 0.205, zOffset: 0.0 },                     // Top edge of waistband
+    { y: 0.45, rx: 0.312, rz: 0.212, zOffset: 0.0 },                     // Waistband bottom seam
+    { y: 0.32, rx: 0.342, rz: 0.228, zOffset: -0.004, foldAmp: 0.007, foldFreq: 12 }, // High hip w/ pleats
+    { y: 0.18, rx: 0.352, rz: 0.224, zOffset: -0.006, foldAmp: 0.005, foldFreq: 12 }, // Seat fullness
+    { y: 0.05, rx: 0.325, rz: 0.175, zOffset: -0.004 },                  // Fork saddle transition
   ];
 
-  const waistGeo = new THREE.LatheGeometry(waistPoints, 32);
-  const waistMesh = new THREE.Mesh(waistGeo, fabricMat);
-  waistMesh.castShadow = true;
-  group.add(waistMesh);
+  // Add realistic double front knife pleats + smooth figure-8 crotch saddle pinch at bottom
+  const pelvicGeo = buildContouredTorsoGeometry(waistRings, 64);
+  const pPos = pelvicGeo.attributes.position;
+  for (let i = 0; i < pPos.count; i++) {
+    const px = pPos.getX(i);
+    const py = pPos.getY(i);
+    const pz = pPos.getZ(i);
 
-  // Side Waist Adjusters with Brass Buckles
-  const buckleGeo = new THREE.BoxGeometry(0.04, 0.025, 0.015);
-  const leftBuckle = new THREE.Mesh(buckleGeo, brassTrimMaterial);
-  leftBuckle.position.set(-0.39, 0.48, 0);
-  group.add(leftBuckle);
+    let newZ = pz;
+    if (pz > 0.08 && py < 0.45 && py > 0.08) {
+      const yFade = Math.sin(((py - 0.08) / 0.37) * Math.PI);
+      const pleat1 = Math.exp(-Math.pow((Math.abs(px) - 0.115) / 0.018, 2));
+      const pleat2 = Math.exp(-Math.pow((Math.abs(px) - 0.195) / 0.016, 2));
+      newZ += (pleat1 * 0.016 + pleat2 * 0.012) * yFade;
+    }
 
-  const rightBuckle = leftBuckle.clone();
-  rightBuckle.position.set(0.39, 0.48, 0);
-  group.add(rightBuckle);
+    // Pinch center front/back toward saddle near y = 0.05..0.22 so pelvis flows cleanly into two legs
+    if (py < 0.24) {
+      const saddleT = 1.0 - Math.max(0, (py - 0.05) / 0.19);
+      const centerPinch = Math.exp(-Math.pow(px / 0.085, 2));
+      newZ *= 1.0 - saddleT * centerPinch * 0.48;
+    }
+    pPos.setZ(i, newZ);
+  }
+  pelvicGeo.computeVertexNormals();
+  const pelvicMesh = new THREE.Mesh(pelvicGeo, fabricMat);
+  pelvicMesh.castShadow = true;
+  pelvicMesh.receiveShadow = true;
+  group.add(pelvicMesh);
 
-  // Helper for Tailored Leg with Crisp Crease Lines & Natural Forward Knee Break
+  // Dark inner waistband lining
+  const innerWaistGeo = buildContouredTorsoGeometry(waistRings.slice(0, 2), 48, -0.007);
+  group.add(new THREE.Mesh(innerWaistGeo, innerLiningMaterial));
+
+  // Side-tab waist adjusters & brushed brass D-ring buckles
+  [-1, 1].forEach((dir) => {
+    const tabGeo = new THREE.BoxGeometry(0.018, 0.022, 0.085);
+    const tab = new THREE.Mesh(tabGeo, fabricMat);
+    tab.position.set(dir * 0.304, 0.485, 0.008);
+    group.add(tab);
+
+    const buckleGeo = new THREE.BoxGeometry(0.012, 0.028, 0.016);
+    const buckle = new THREE.Mesh(buckleGeo, brassTrimMaterial);
+    buckle.position.set(dir * 0.308, 0.485, 0.048);
+    group.add(buckle);
+  });
+
+  // 2. Sculpted Tailored Legs with Pressed Center Crease & Turned-Up Cuffs
   const buildTailoredLeg = (side: 'left' | 'right'): THREE.Group => {
     const legGroup = new THREE.Group();
     const dir = side === 'left' ? -1 : 1;
 
-    // Organic leg curve: thigh -> knee curve -> calf -> ankle hem
+    // Leg starts smoothly inside the hip saddle (y = 0.20) so pelvic transition has zero horizontal shelf
     const legSpline = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, -0.28, 0.01),
-      new THREE.Vector3(0, -0.56, 0.03), // Subtle forward knee break
-      new THREE.Vector3(0, -0.84, 0.02),
-      new THREE.Vector3(0, -1.1, 0),    // Ankle
+      new THREE.Vector3(dir * 0.172, 0.20, -0.004),
+      new THREE.Vector3(dir * 0.172, -0.14, 0.006),
+      new THREE.Vector3(dir * 0.168, -0.48, 0.022), // Natural forward knee break
+      new THREE.Vector3(dir * 0.164, -0.80, 0.014),
+      new THREE.Vector3(dir * 0.162, -1.08, 0.004), // Tailored ankle break
     ]);
 
-    const legTube = new THREE.TubeGeometry(legSpline, 32, 0.19, 18, false);
+    const lenSegs = 36;
+    const radSegs = 28;
+    const frames = legSpline.computeFrenetFrames(lenSegs, false);
 
-    // Taper leg toward ankle and pinch front vertex row for the knife pleat crease
-    const pos = legTube.attributes.position;
-    for (let i = 0; i <= 32; i++) {
-      const t = i / 32;
-      const taper = (1 - t * 0.38); // 38% taper at hem
-      const c = legSpline.getPoint(t);
+    const verts: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
 
-      for (let j = 0; j <= 18; j++) {
-        const vIndex = i * 19 + j;
-        if (vIndex < pos.count) {
-          let vx = pos.getX(vIndex);
-          let vy = pos.getY(vIndex);
-          let vz = pos.getZ(vIndex);
+    for (let i = 0; i <= lenSegs; i++) {
+      const t = i / lenSegs;
+      const pt = legSpline.getPointAt(t);
+      const N = frames.normals[i];
+      const B = frames.binormals[i];
 
-          let dx = (vx - c.x) * taper;
-          let dy = (vy - c.y);
-          let dz = (vz - c.z) * taper;
+      const taper = 1.0 - t * 0.36;
+      const cuffBump = t > 0.93 ? 1.055 : 1.0;
+      const rx = 0.176 * taper * cuffBump;
+      const rz = 0.184 * taper * cuffBump;
 
-          // Pinch front centerline outward to form a sharp crease line
-          if (dz > 0.08 && Math.abs(dx) < 0.06) {
-            dz *= 1.15;
-          }
+      for (let j = 0; j <= radSegs; j++) {
+        const u = j / radSegs;
+        const angle = u * Math.PI * 2;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
 
-          pos.setXYZ(vIndex, c.x + dx, c.y + dy, c.z + dz);
-        }
+        const localX = rx * cosA;
+        const localZ = rz * sinA;
+
+        const vxBase = N.x * localX + B.x * localZ;
+        const vzBase = N.z * localX + B.z * localZ;
+        const alignZ = Math.abs(vzBase) / (Math.hypot(vxBase, vzBase) || 1);
+        const creasePinch = Math.pow(alignZ, 8) * 0.018 * (t > 0.10 ? 1 : 0);
+        const vzCreased = vzBase + Math.sign(vzBase) * creasePinch;
+
+        verts.push(pt.x + vxBase, pt.y + N.y * localX + B.y * localZ, pt.z + vzCreased);
+        uvs.push(u * 2, t * 4);
       }
     }
-    legTube.computeVertexNormals();
 
-    const legMesh = new THREE.Mesh(legTube, fabricMat);
+    for (let i = 0; i < lenSegs; i++) {
+      for (let j = 0; j < radSegs; j++) {
+        const a = i * (radSegs + 1) + j;
+        const b = (i + 1) * (radSegs + 1) + j;
+        const c = (i + 1) * (radSegs + 1) + (j + 1);
+        const d = i * (radSegs + 1) + (j + 1);
+        indices.push(a, b, d);
+        indices.push(b, c, d);
+      }
+    }
+
+    const legGeo = new THREE.BufferGeometry();
+    legGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    legGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    legGeo.setIndex(indices);
+    legGeo.computeVertexNormals();
+
+    const legMesh = new THREE.Mesh(legGeo, fabricMat);
     legMesh.castShadow = true;
+    legMesh.receiveShadow = true;
     legGroup.add(legMesh);
 
-    // Tailored Turn-Up Cuff at Hem
-    const cuffGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.06, 20);
-    const cuff = new THREE.Mesh(cuffGeo, fabricMat);
-    cuff.position.set(0, -1.08, 0);
-    legGroup.add(cuff);
+    // Recessed dark ankle hem opening
+    const hemPlugGeo = new THREE.CircleGeometry(0.112, 20);
+    const hemPlug = new THREE.Mesh(hemPlugGeo, innerLiningMaterial);
+    hemPlug.rotation.x = Math.PI / 2;
+    hemPlug.position.set(dir * 0.162, -1.06, 0.004);
+    legGroup.add(hemPlug);
 
-    legGroup.position.set(dir * 0.2, -0.05, 0);
     return legGroup;
   };
 
   group.add(buildTailoredLeg('left'));
   group.add(buildTailoredLeg('right'));
-
-  // Front Double Knife Pleats at Waist
-  const pleatGeo = new THREE.BoxGeometry(0.015, 0.35, 0.02);
-  const leftPleat = new THREE.Mesh(pleatGeo, fabricMat);
-  leftPleat.position.set(-0.16, 0.28, 0.38);
-  group.add(leftPleat);
-
-  const rightPleat = leftPleat.clone();
-  rightPleat.position.set(0.16, 0.28, 0.38);
-  group.add(rightPleat);
 
   group.position.y = 0.22;
   return group;
@@ -635,8 +1019,9 @@ export function buildProceduralTrousers(color: GarmentColor): THREE.Group {
 
 /**
  * 4. SILK WRAP MIDI DRESS
- * Built with surplice wrap crossover neckline, gathered bust drape,
- * fluid 12-flute cascading midi skirt, belted sash knot, and flutter sleeves.
+ * Sculpted surplice wrap bodice hugging bust and waist contours,
+ * delicate draped bias flutter cap sleeves, wrapped waist sash & flowing ribbon knot,
+ * and 14-flute cascading bias-cut midi skirt.
  */
 export function buildProceduralDress(color: GarmentColor): THREE.Group {
   const group = new THREE.Group();
@@ -644,134 +1029,132 @@ export function buildProceduralDress(color: GarmentColor): THREE.Group {
   const fabricMat = createFabricMaterial(color.hex, color.finish);
   fabricMat.name = 'garment_fabric_primary';
 
-  // 1. Surplice Crossover Wrap Bodice
-  const bodicePoints: THREE.Vector2[] = [
-    new THREE.Vector2(0.2, 0.52),  // Delicate neck
-    new THREE.Vector2(0.36, 0.42), // Sloping shoulders
-    new THREE.Vector2(0.38, 0.28), // Contoured bust
-    new THREE.Vector2(0.29, 0.1),  // Cinched waist
+  // 1. Contoured Surplice Bodice (refined V-neck wrap tapering smoothly to cinched waist)
+  const bodiceRings: TorsoRing[] = [
+    { y: 0.48, rx: 0.165, rz: 0.128, zOffset: -0.018, frontGap: 0.24 },
+    { y: 0.41, rx: 0.292, rz: 0.192, zOffset: -0.01, frontGap: 0.14, shoulderSlope: 0.045 },
+    { y: 0.30, rx: 0.322, rz: 0.222, zOffset: 0.005, chestBoost: 0.032, spineDip: 0.02, frontGap: 0.0 },
+    { y: 0.19, rx: 0.278, rz: 0.192, zOffset: 0.004, spineDip: 0.022, frontGap: 0.0 },
+    { y: 0.10, rx: 0.262, rz: 0.184, zOffset: 0.0, frontGap: 0.0 },
   ];
-  const bodiceGeo = new THREE.LatheGeometry(bodicePoints, 32);
-  const bodice = new THREE.Mesh(bodiceGeo, fabricMat);
-  bodice.castShadow = true;
-  group.add(bodice);
 
-  // Surplice V-Neck Diagonal Overlap Lapels
-  const vNeckLapelGeo = new THREE.BoxGeometry(0.08, 0.44, 0.02);
-  const leftV = new THREE.Mesh(vNeckLapelGeo, fabricMat);
-  leftV.position.set(-0.1, 0.36, 0.32);
-  leftV.rotation.z = -0.48;
-  leftV.rotation.y = -0.18;
-  group.add(leftV);
+  const bodiceGeo = buildContouredTorsoGeometry(bodiceRings, 56);
+  const bodiceMesh = new THREE.Mesh(bodiceGeo, fabricMat);
+  bodiceMesh.castShadow = true;
+  bodiceMesh.receiveShadow = true;
+  group.add(bodiceMesh);
 
-  const rightV = new THREE.Mesh(vNeckLapelGeo, fabricMat);
-  rightV.position.set(0.1, 0.36, 0.33);
-  rightV.rotation.z = 0.48;
-  rightV.rotation.y = 0.18;
-  group.add(rightV);
+  // Subtle dark inner bodice lining matching top collar rim cleanly
+  const innerBodiceGeo = buildContouredTorsoGeometry(bodiceRings.slice(0, 2), 40, -0.005);
+  group.add(new THREE.Mesh(innerBodiceGeo, innerLiningMaterial));
 
-  // 2. Fluid 12-Flute Cascading Midi Skirt with Realistic Undulating Drape Waves
-  // We construct a custom subdivided lathe with harmonic drape wave flutes
-  const skirtSegmentsY = 32;
-  const skirtSegmentsTheta = 48;
-  const skirtGeo = new THREE.BufferGeometry();
-  const vertices: number[] = [];
-  const indices: number[] = [];
-  const uvs: number[] = [];
+  // Overlapping Draped Crossover Surplice Panels wrapping gently across bust
+  group.add(createContouredPatch(bodiceRings, 0.41, 0.12, -0.18, 0.42, 0.006, fabricMat));
+  group.add(createContouredPatch(bodiceRings, 0.41, 0.12, 0.18, 0.42, 0.011, fabricMat));
 
-  for (let iy = 0; iy <= skirtSegmentsY; iy++) {
-    const v = iy / skirtSegmentsY;
-    const y = 0.1 - v * 1.25; // cascades from waist (0.1) down to midi hem (-1.15)
+  // 2. Fluid 14-Flute Bias-Cut Midi Skirt (y = 0.10 down to -1.06)
+  const skirtSegY = 36;
+  const skirtSegTheta = 72;
+  const skirtVerts: number[] = [];
+  const skirtUvs: number[] = [];
+  const skirtIndices: number[] = [];
 
-    // Base A-line flare: narrows at waist (0.29) and flares dramatically to hem (0.75)
-    const baseRadius = 0.29 + v * 0.48 + v * v * 0.12;
-    // Harmonic drape fluting amplitude grows stronger toward the hem
-    const waveAmp = v * 0.065;
+  for (let iy = 0; iy <= skirtSegY; iy++) {
+    const v = iy / skirtSegY;
+    const y = 0.10 - v * 1.16;
 
-    for (let ix = 0; ix <= skirtSegmentsTheta; ix++) {
-      const u = ix / skirtSegmentsTheta;
+    const rx = 0.262 + Math.pow(v, 1.15) * 0.41;
+    const rz = 0.184 + Math.pow(v, 1.15) * 0.39;
+    const waveAmp = Math.pow(v, 1.2) * 0.055;
+
+    for (let ix = 0; ix <= skirtSegTheta; ix++) {
+      const u = ix / skirtSegTheta;
       const theta = u * Math.PI * 2;
 
-      // 10 natural soft cloth flutes cascading down the dress
-      const flute = Math.sin(theta * 10 + v * 1.5) * waveAmp;
-      const r = baseRadius + flute;
+      const flute =
+        Math.sin(theta * 14 + v * 0.9) * waveAmp +
+        Math.cos(theta * 7 - v * 0.5) * waveAmp * 0.35;
+      const x = (rx + flute) * Math.sin(theta);
+      const z = (rz + flute) * Math.cos(theta);
 
-      const x = r * Math.sin(theta);
-      const z = r * Math.cos(theta);
-
-      vertices.push(x, y, z);
-      uvs.push(u, v);
+      skirtVerts.push(x, y, z);
+      skirtUvs.push(u * 2, v * 2);
     }
   }
 
-  for (let iy = 0; iy < skirtSegmentsY; iy++) {
-    for (let ix = 0; ix < skirtSegmentsTheta; ix++) {
-      const a = iy * (skirtSegmentsTheta + 1) + ix;
-      const b = (iy + 1) * (skirtSegmentsTheta + 1) + ix;
-      const c = (iy + 1) * (skirtSegmentsTheta + 1) + (ix + 1);
-      const d = iy * (skirtSegmentsTheta + 1) + (ix + 1);
-
-      indices.push(a, b, d);
-      indices.push(b, c, d);
+  for (let iy = 0; iy < skirtSegY; iy++) {
+    for (let ix = 0; ix < skirtSegTheta; ix++) {
+      const a = iy * (skirtSegTheta + 1) + ix;
+      const b = (iy + 1) * (skirtSegTheta + 1) + ix;
+      const c = (iy + 1) * (skirtSegTheta + 1) + (ix + 1);
+      const d = iy * (skirtSegTheta + 1) + (ix + 1);
+      skirtIndices.push(a, b, d);
+      skirtIndices.push(b, c, d);
     }
   }
 
-  skirtGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  skirtGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  skirtGeo.setIndex(indices);
+  const skirtGeo = new THREE.BufferGeometry();
+  skirtGeo.setAttribute('position', new THREE.Float32BufferAttribute(skirtVerts, 3));
+  skirtGeo.setAttribute('uv', new THREE.Float32BufferAttribute(skirtUvs, 2));
+  skirtGeo.setIndex(skirtIndices);
   skirtGeo.computeVertexNormals();
 
   const skirtMesh = new THREE.Mesh(skirtGeo, fabricMat);
   skirtMesh.castShadow = true;
+  skirtMesh.receiveShadow = true;
   group.add(skirtMesh);
 
-  // 3. Wrap Belt with Cascading Knot Ribbon
-  const beltGeo = new THREE.CylinderGeometry(0.305, 0.31, 0.09, 32);
-  const belt = new THREE.Mesh(beltGeo, fabricMat);
-  belt.position.set(0, 0.09, 0);
-  group.add(belt);
-
-  // Sash Bow Knot at side
-  const knotGeo = new THREE.SphereGeometry(0.045, 12, 12);
-  knotGeo.scale(1.2, 0.8, 0.8);
-  const knot = new THREE.Mesh(knotGeo, fabricMat);
-  knot.position.set(-0.28, 0.08, 0.18);
-  group.add(knot);
-
-  // Flowing sash ribbons cascading down the skirt
-  const sashPoints = [
-    new THREE.Vector3(-0.28, 0.08, 0.18),
-    new THREE.Vector3(-0.32, -0.15, 0.22),
-    new THREE.Vector3(-0.34, -0.42, 0.28),
+  // 3. Wrapped Waist Sash Belt & Flowing Side Tie Ribbons
+  const sashRings: TorsoRing[] = [
+    { y: 0.135, rx: 0.274, rz: 0.194, zOffset: 0.0 },
+    { y: 0.075, rx: 0.280, rz: 0.198, zOffset: 0.0 },
   ];
-  const sashCurve = new THREE.CatmullRomCurve3(sashPoints);
-  const sashTube = new THREE.TubeGeometry(sashCurve, 16, 0.035, 8, false);
-  sashTube.scale(1, 0.3, 1);
-  const ribbon = new THREE.Mesh(sashTube, fabricMat);
-  group.add(ribbon);
+  group.add(new THREE.Mesh(buildContouredTorsoGeometry(sashRings, 48, 0.005), fabricMat));
 
-  // 4. Flutter Cap Sleeves
-  const sleeveGeo = new THREE.SphereGeometry(0.16, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.45);
-  sleeveGeo.scale(1, 0.6, 1);
-  const leftSleeve = new THREE.Mesh(sleeveGeo, fabricMat);
-  leftSleeve.position.set(-0.35, 0.44, 0);
-  leftSleeve.rotation.z = 0.35;
-  group.add(leftSleeve);
+  const ribbonCurve1 = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.24, 0.10, 0.14),
+    new THREE.Vector3(-0.30, -0.08, 0.22),
+    new THREE.Vector3(-0.34, -0.32, 0.28),
+    new THREE.Vector3(-0.36, -0.52, 0.34),
+  ]);
+  const ribbonGeo1 = new THREE.TubeGeometry(ribbonCurve1, 20, 0.032, 10, false);
+  ribbonGeo1.scale(1.0, 1.0, 0.35);
+  const ribbon1 = new THREE.Mesh(ribbonGeo1, fabricMat);
+  ribbon1.castShadow = true;
+  group.add(ribbon1);
 
-  const rightSleeve = leftSleeve.clone();
-  rightSleeve.position.set(0.35, 0.44, 0);
-  rightSleeve.rotation.z = -0.35;
-  group.add(rightSleeve);
+  const ribbonCurve2 = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.23, 0.10, 0.14),
+    new THREE.Vector3(-0.26, -0.06, 0.24),
+    new THREE.Vector3(-0.28, -0.26, 0.30),
+  ]);
+  const ribbonGeo2 = new THREE.TubeGeometry(ribbonCurve2, 16, 0.028, 10, false);
+  ribbonGeo2.scale(1.0, 1.0, 0.35);
+  group.add(new THREE.Mesh(ribbonGeo2, fabricMat));
 
-  group.position.y = 0.15;
+  // 4. Delicate Draped Flutter Cap Sleeves tucked smoothly under the shoulder slope
+  const capSleeveOpts = {
+    shoulderX: 0.245,
+    shoulderY: 0.33,
+    length: 0.19,
+    rxTop: 0.086,
+    rzTop: 0.106,
+    rxCuff: 0.108,
+    rzCuff: 0.122,
+    outwardFlare: 0.105,
+    elbowBendZ: 0.008,
+    hasButtons: false,
+  };
+  group.add(createTailoredSleeve('left', fabricMat, capSleeveOpts));
+  group.add(createTailoredSleeve('right', fabricMat, capSleeveOpts));
+
+  group.position.y = 0.18;
   return group;
 }
 
 /**
  * 5. HAUTE-COUTURE SCULPTED TAILORING MANNEQUIN
- * Modeled after an authentic French Stockman dressmaker's form:
- * anatomically contoured torso with linen canvas texture, vintage wooden neck finial,
- * shoulder caps, and a satin-black steel & brass telescoping studio pedestal.
+ * French Stockman dressmaker form for Virtual Studio Twin mode.
  */
 export function buildVirtualMannequin(proportions?: { chest?: number; waist?: number; hips?: number }): THREE.Group {
   const mannequin = new THREE.Group();
@@ -784,74 +1167,57 @@ export function buildVirtualMannequin(proportions?: { chest?: number; waist?: nu
   const linenMat = new THREE.MeshStandardMaterial({
     color: 0xede9e1,
     map: getMannequinLinenTexture(),
-    roughness: 0.8,
+    roughness: 0.82,
     metalness: 0.02,
   });
 
-  // 1. Anatomically Sculpted Torso Form using a smooth tailored profile
-  const formPoints: THREE.Vector2[] = [
-    new THREE.Vector2(0.12, 0.74),                    // Neck base
-    new THREE.Vector2(0.24, 0.64),                    // Clavicle slope
-    new THREE.Vector2(0.39 * chestScale, 0.48),       // Full chest / bust contour
-    new THREE.Vector2(0.36 * chestScale, 0.32),       // Underbust
-    new THREE.Vector2(0.31 * waistScale, 0.12),       // Tapered waist
-    new THREE.Vector2(0.33 * waistScale, -0.06),      // High hip
-    new THREE.Vector2(0.42 * hipScale, -0.28),        // Full hip contour
-    new THREE.Vector2(0.38 * hipScale, -0.48),        // Thigh taper
-    new THREE.Vector2(0.15, -0.52),                   // Form bottom tuck
+  // Sculpted Anatomical Dressmaker Form using same elliptical builder
+  const formRings: TorsoRing[] = [
+    { y: 0.62, rx: 0.095, rz: 0.095, zOffset: -0.02 },
+    { y: 0.52, rx: 0.24 * chestScale, rz: 0.16 * chestScale, zOffset: -0.015, shoulderSlope: 0.04 },
+    { y: 0.36, rx: 0.33 * chestScale, rz: 0.21 * chestScale, zOffset: 0.0, chestBoost: 0.022, spineDip: 0.018 },
+    { y: 0.22, rx: 0.30 * chestScale, rz: 0.195 * chestScale, zOffset: 0.004, spineDip: 0.02 },
+    { y: 0.08, rx: 0.255 * waistScale, rz: 0.175 * waistScale, zOffset: 0.005, spineDip: 0.022 },
+    { y: -0.08, rx: 0.285 * waistScale, rz: 0.19 * waistScale, zOffset: 0.0 },
+    { y: -0.26, rx: 0.35 * hipScale, rz: 0.225 * hipScale, zOffset: -0.008 },
+    { y: -0.44, rx: 0.32 * hipScale, rz: 0.205 * hipScale, zOffset: -0.01 },
+    { y: -0.50, rx: 0.12, rz: 0.10, zOffset: -0.01 },
   ];
 
-  const formGeo = new THREE.LatheGeometry(formPoints, 36);
-  // Flatten depth slightly (human torso is wider left-to-right than front-to-back)
-  formGeo.scale(1.0, 1.0, 0.82);
-  formGeo.computeVertexNormals();
-
+  const formGeo = buildContouredTorsoGeometry(formRings, 48);
   const torsoForm = new THREE.Mesh(formGeo, linenMat);
   torsoForm.castShadow = true;
   torsoForm.receiveShadow = true;
   mannequin.add(torsoForm);
 
-  // 2. Vintage Dark Walnut Finial Neck Cap
+  // Vintage Dark Walnut Finial Neck Cap
   const neckCapGeo = new THREE.LatheGeometry([
-    new THREE.Vector2(0.02, 0.94),
-    new THREE.Vector2(0.06, 0.9),
-    new THREE.Vector2(0.03, 0.84),
-    new THREE.Vector2(0.08, 0.8),
-    new THREE.Vector2(0.12, 0.74),
+    new THREE.Vector2(0.018, 0.80),
+    new THREE.Vector2(0.052, 0.76),
+    new THREE.Vector2(0.028, 0.71),
+    new THREE.Vector2(0.072, 0.67),
+    new THREE.Vector2(0.098, 0.61),
   ], 24);
   const neckFinial = new THREE.Mesh(neckCapGeo, darkWoodMaterial);
   mannequin.add(neckFinial);
 
-  // 3. Wooden Shoulder End-Caps
-  const shoulderCapGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.02, 20);
-  shoulderCapGeo.rotateZ(Math.PI / 2);
-  const leftCap = new THREE.Mesh(shoulderCapGeo, darkWoodMaterial);
-  leftCap.position.set(-0.43 * chestScale, 0.54, 0);
-  mannequin.add(leftCap);
-
-  const rightCap = leftCap.clone();
-  rightCap.position.set(0.43 * chestScale, 0.54, 0);
-  mannequin.add(rightCap);
-
-  // 4. Telescoping Satin-Black Steel Stand with Brass Adjustment Knob
-  const standPoleGeo = new THREE.CylinderGeometry(0.022, 0.022, 1.15, 18);
+  // Telescoping Satin-Black Steel Stand with Brass Adjustment Knob
+  const standPoleGeo = new THREE.CylinderGeometry(0.022, 0.022, 1.12, 18);
   const pole = new THREE.Mesh(standPoleGeo, satinSteelStandMaterial);
   pole.position.set(0, -0.92, 0);
   mannequin.add(pole);
 
-  // Brass Height Adjustment Thumbscrew Collar
-  const collarGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.06, 20);
+  const collarGeo = new THREE.CylinderGeometry(0.038, 0.038, 0.055, 20);
   const collar = new THREE.Mesh(collarGeo, brassTrimMaterial);
   collar.position.set(0, -0.68, 0);
   mannequin.add(collar);
 
-  // 5. Heavy Beveled Cast Base with Brass Inlay Ring
-  const baseGeo = new THREE.CylinderGeometry(0.44, 0.46, 0.05, 32);
+  const baseGeo = new THREE.CylinderGeometry(0.42, 0.44, 0.048, 32);
   const base = new THREE.Mesh(baseGeo, satinSteelStandMaterial);
   base.position.set(0, -1.48, 0);
   mannequin.add(base);
 
-  const baseRingGeo = new THREE.TorusGeometry(0.44, 0.008, 8, 32);
+  const baseRingGeo = new THREE.TorusGeometry(0.42, 0.008, 8, 32);
   const baseRing = new THREE.Mesh(baseRingGeo, brassTrimMaterial);
   baseRing.rotation.x = Math.PI / 2;
   baseRing.position.set(0, -1.45, 0);
@@ -861,29 +1227,38 @@ export function buildVirtualMannequin(proportions?: { chest?: number; waist?: nu
 }
 
 /**
- * Updates an existing 3D garment group's materials to a new color and finish in place
+ * Updates an existing 3D garment group's primary fabric materials in place
+ * while leaving inner lining, horn/pearl buttons, brass hardware, and pocket square intact.
  */
 export function updateGarmentMaterialInGroup(group: THREE.Group, newColor: GarmentColor): void {
   const newMaterial = createFabricMaterial(newColor.hex, newColor.finish);
   newMaterial.name = 'garment_fabric_primary';
 
   group.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
+    if (child instanceof THREE.Mesh && child.material) {
+      const matName = Array.isArray(child.material)
+        ? child.material[0]?.name
+        : child.material.name;
+
       if (
-        child.material &&
-        (child.material.name === 'garment_fabric_primary' ||
-          (Array.isArray(child.material) && child.material.some((m) => m.name === 'garment_fabric_primary')) ||
-          (child.material !== hornButtonMaterial &&
-            child.material !== threadMaterial &&
-            child.material !== brassTrimMaterial &&
-            child.material !== darkWoodMaterial &&
-            child.material !== satinSteelStandMaterial))
+        matName === 'garment_trim_accent' ||
+        matName === 'garment_lining_accent' ||
+        child.material === hornButtonMaterial ||
+        child.material === pearlButtonMaterial ||
+        child.material === threadMaterial ||
+        child.material === brassTrimMaterial ||
+        child.material === darkWoodMaterial ||
+        child.material === satinSteelStandMaterial ||
+        child.material === innerLiningMaterial ||
+        child.material === pocketSquareMaterial
       ) {
-        if (child.material.map) {
-          newMaterial.map = child.material.map;
-        }
-        child.material = newMaterial;
+        return;
       }
+
+      if (!Array.isArray(child.material) && child.material.map) {
+        newMaterial.map = child.material.map;
+      }
+      child.material = newMaterial;
     }
   });
 }

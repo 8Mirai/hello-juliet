@@ -7,6 +7,15 @@ const STORAGE_KEYS = {
   ACTIVE_GARMENT_ID: 'mirrora_active_garment_id_v1',
 };
 
+const SHOWCASE_MIGRATION_KEY = 'mirrora_showcase_migrated_v2';
+
+const LEGACY_SAMPLE_IDS = new Set([
+  'sample-blazer-01',
+  'sample-overshirt-02',
+  'sample-trousers-03',
+  'sample-dress-04',
+]);
+
 export const DEFAULT_MEASUREMENTS: BodyMeasurements = {
   height: 176,
   chest: 98,
@@ -21,92 +30,136 @@ export const DEFAULT_MEASUREMENTS: BodyMeasurements = {
 
 export const SAMPLE_GARMENTS: GarmentItem[] = [
   {
-    id: 'sample-blazer-01',
-    name: 'Atelier Tailored Blazer',
-    brand: 'Studio Kura',
-    category: 'jackets',
-    size: 'M',
-    description: 'Structured single-breasted blazer with notch lapels, horn buttons, and tailored Italian wool drape.',
-    originalColor: {
-      name: 'Midnight Navy',
-      hex: '#1C2541',
-      finish: 'matte',
-    },
-    currentColor: {
-      name: 'Midnight Navy',
-      hex: '#1C2541',
-      finish: 'matte',
-    },
-    isSample: true,
-    createdAt: new Date().toISOString(),
-    modelType: 'sample_procedural',
-    sampleModelId: 'blazer',
-  },
-  {
-    id: 'sample-overshirt-02',
-    name: 'Minimalist Linen Overshirt',
+    id: 'showcase-sweatshirt-01',
+    name: 'Heavyweight Crew-Neck Sweatshirt',
     brand: 'Nordique Atelier',
     category: 'shirts',
-    size: 'L',
-    description: 'Relaxed-silhouette camp collar overshirt in washed Belgian linen with organic mother-of-pearl buttons.',
-    originalColor: {
-      name: 'Sage Green',
-      hex: '#6B8E7B',
-      finish: 'matte',
-    },
-    currentColor: {
-      name: 'Sage Green',
-      hex: '#6B8E7B',
-      finish: 'matte',
-    },
-    isSample: true,
-    createdAt: new Date().toISOString(),
-    modelType: 'sample_procedural',
-    sampleModelId: 'overshirt',
-  },
-  {
-    id: 'sample-trousers-03',
-    name: 'Structured Pleated Trousers',
-    brand: 'Veloce Sartorial',
-    category: 'trousers',
     size: 'M',
-    description: 'Double-pleated straight-leg trousers with side adjusters, pressed crease lines, and clean cuff breaks.',
+    description: 'Relaxed French terry crew-neck sweatshirt with ribbed collar, cuffs, and structured shoulder seams.',
     originalColor: {
       name: 'Charcoal Slate',
-      hex: '#333742',
+      hex: '#3A3B3D',
       finish: 'matte',
     },
     currentColor: {
       name: 'Charcoal Slate',
-      hex: '#333742',
+      hex: '#3A3B3D',
       finish: 'matte',
     },
     isSample: true,
     createdAt: new Date().toISOString(),
-    modelType: 'sample_procedural',
-    sampleModelId: 'trousers',
+    modelType: 'image_showcase',
+    imageUrl: '/assets/aistudio/vecteezy_plain-dark-grey-crew-neck-sweatshirt-isolated-on-transparent_85600640_fe2972be.png',
   },
   {
-    id: 'sample-dress-04',
-    name: 'Silk Wrap Midi Dress',
+    id: 'showcase-shirt-02',
+    name: 'Tailored Rolled-Sleeve Shirt',
+    brand: 'Sartorial Studio',
+    category: 'shirts',
+    size: 'M',
+    description: 'Crisp cotton-poplin button-down shirt featuring a structured collar and casually cuffed sleeves.',
+    originalColor: {
+      name: 'Emerald Pine',
+      hex: '#1B5E43',
+      finish: 'matte',
+    },
+    currentColor: {
+      name: 'Emerald Pine',
+      hex: '#1B5E43',
+      finish: 'matte',
+    },
+    isSample: true,
+    createdAt: new Date().toISOString(),
+    modelType: 'image_showcase',
+    imageUrl: '/assets/aistudio/vecteezy_emerald-green-men-s-tailored-button-up-shirt-on-transparent_77108492_afe0fce1.png',
+  },
+  {
+    id: 'showcase-dress-03',
+    name: 'Ruched Sleeveless Midi Dress',
     brand: 'Élan Atelier',
     category: 'dresses',
     size: 'S',
-    description: 'Fluid bias-cut wrap dress with graceful drape, sash tie waist, and soft sheen silk twill finish.',
+    description: 'Sculpted sleeveless bodycon midi dress with asymmetrical side ruching and fluid jersey drape.',
     originalColor: {
-      name: 'Dusty Rose',
-      hex: '#B87A84',
+      name: 'Deep Teal',
+      hex: '#126771',
       finish: 'silk',
     },
     currentColor: {
-      name: 'Dusty Rose',
-      hex: '#B87A84',
+      name: 'Deep Teal',
+      hex: '#126771',
       finish: 'silk',
     },
     isSample: true,
     createdAt: new Date().toISOString(),
-    modelType: 'sample_procedural',
-    sampleModelId: 'dress',
+    modelType: 'image_showcase',
+    imageUrl: '/assets/aistudio/vecteezy_teal-ruched-bodycon-dress-sleeveless-summer-fashion-apparel_71511089_000eab4a.png',
+  },
+  {
+    id: 'showcase-overcoat-04',
+    name: 'Herringbone Wool Overcoat',
+    brand: 'Studio Kura',
+    category: 'jackets',
+    size: 'L',
+    description: 'Tailored full-length wool-blend coat with wide notch lapels, patch pockets, and tonal buttons.',
+    originalColor: {
+      name: 'Warm Charcoal',
+      hex: '#595550',
+      finish: 'matte',
+    },
+    currentColor: {
+      name: 'Warm Charcoal',
+      hex: '#595550',
+      finish: 'matte',
+    },
+    isSample: true,
+    createdAt: new Date().toISOString(),
+    modelType: 'image_showcase',
+    imageUrl: '/assets/aistudio/vecteezy_coat-jacket-clothing_48759413_cf87d3c0.png',
+  },
+  {
+    id: 'showcase-bomber-05',
+    name: 'Zip-Up Technical Bomber Jacket',
+    brand: 'Atelier Urban',
+    category: 'jackets',
+    size: 'M',
+    description: 'Lightweight water-repellent bomber jacket with rib-knit stand collar, welt pockets, and matte zipper.',
+    originalColor: {
+      name: 'Royal Cobalt',
+      hex: '#1D4ED8',
+      finish: 'synthetic',
+    },
+    currentColor: {
+      name: 'Royal Cobalt',
+      hex: '#1D4ED8',
+      finish: 'synthetic',
+    },
+    isSample: true,
+    createdAt: new Date().toISOString(),
+    modelType: 'image_showcase',
+    imageUrl: '/assets/aistudio/vecteezy_stylish-blue-shirt-for-men-casual-formal-wear-fashion-clothing_70055896_4b4435a7.png',
+  },
+  {
+    id: 'showcase-hoodie-06',
+    name: 'Washed Cotton Pullover Hoodie',
+    brand: 'Veloce Casual',
+    category: 'jackets',
+    size: 'M',
+    description: 'Garment-washed fleece pullover hoodie with double-lined hood, kangaroo pocket, and ribbed hem.',
+    originalColor: {
+      name: 'Burnt Terracotta',
+      hex: '#C2410C',
+      finish: 'matte',
+    },
+    currentColor: {
+      name: 'Burnt Terracotta',
+      hex: '#C2410C',
+      finish: 'matte',
+    },
+    isSample: true,
+    createdAt: new Date().toISOString(),
+    modelType: 'image_showcase',
+    imageUrl: '/assets/aistudio/vecteezy_orange-hoodie-sweatshirt-isolated-on-transparent-background_81839802_e183a8a8.png',
   },
 ];
 
@@ -223,18 +276,50 @@ export const StorageService = {
   getGarments(): GarmentItem[] {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.GARMENTS);
+      const hasMigrated = localStorage.getItem(SHOWCASE_MIGRATION_KEY) === 'true';
+
       if (saved) {
         const parsed = JSON.parse(saved) as GarmentItem[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          if (!hasMigrated) {
+            const userUploaded = parsed.filter(
+              (g) => g && !LEGACY_SAMPLE_IDS.has(g.id) && g.modelType === 'user_gltf'
+            );
+            const merged = [...userUploaded, ...SAMPLE_GARMENTS];
+            this.saveGarments(merged);
+            localStorage.setItem(SHOWCASE_MIGRATION_KEY, 'true');
+
+            const activeId = this.getActiveGarmentId();
+            if (activeId && LEGACY_SAMPLE_IDS.has(activeId) && merged.length > 0) {
+              this.setActiveGarmentId(merged[0].id);
+            }
+            return merged;
+          }
+
+          if (parsed.length > 0) {
+            return parsed;
+          }
+          // User explicitly deleted all items after migration; respect empty state
+          return [];
         }
       }
     } catch (e) {
-      console.warn('Failed to parse saved garments, seeding samples', e);
+      console.warn('Failed to parse saved garments, seeding showcase', e);
     }
-    // Seed sample garments
+    // Seed showcase garments
+    localStorage.setItem(SHOWCASE_MIGRATION_KEY, 'true');
     this.saveGarments(SAMPLE_GARMENTS);
     return SAMPLE_GARMENTS;
+  },
+
+  restoreShowcaseDefaults(): GarmentItem[] {
+    const existing = this.getGarments();
+    const existingIds = new Set(existing.map((g) => g.id));
+    const missingShowcase = SAMPLE_GARMENTS.filter((s) => !existingIds.has(s.id));
+    const merged = [...existing, ...missingShowcase];
+    localStorage.setItem(SHOWCASE_MIGRATION_KEY, 'true');
+    this.saveGarments(merged);
+    return merged;
   },
 
   saveGarments(garments: GarmentItem[]): void {
@@ -340,6 +425,7 @@ export const StorageService = {
       localStorage.removeItem(STORAGE_KEYS.GARMENTS);
       localStorage.removeItem(STORAGE_KEYS.HISTORY);
       localStorage.removeItem(STORAGE_KEYS.ACTIVE_GARMENT_ID);
+      localStorage.removeItem(SHOWCASE_MIGRATION_KEY);
     } catch {
       // ignore
     }

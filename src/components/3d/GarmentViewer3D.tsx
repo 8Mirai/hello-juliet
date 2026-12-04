@@ -176,7 +176,7 @@ export const GarmentViewer3D: React.FC<GarmentViewer3DProps> = ({
     });
     const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     shadowMesh.rotation.x = -Math.PI / 2;
-    shadowMesh.position.y = -0.85;
+    shadowMesh.position.y = -0.94;
     scene.add(shadowMesh);
 
     // On-demand render helper

@@ -1,20 +1,18 @@
 import React, { useState, useMemo } from 'react';
 import { GarmentCategory, GarmentItem, HistoryEntry } from '../../types';
-import { StorageService } from '../../services/storage';
+import { StorageService, SAMPLE_GARMENTS } from '../../services/storage';
 import { GarmentViewer3D } from '../3d/GarmentViewer3D';
+import { GarmentShowcaseImage } from '../common/GarmentShowcaseImage';
 import {
   Search,
-  Filter,
   Palette,
   Eye,
   Trash2,
   Sparkles,
   History,
   Clock,
-  ArrowUpRight,
   RotateCcw,
   Tag,
-  Check,
   AlertTriangle,
   X,
 } from 'lucide-react';
@@ -85,16 +83,31 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
     setItemToDelete(null);
   };
 
+  const handleRestoreShowcase = () => {
+    const restored = StorageService.restoreShowcaseDefaults();
+    onGarmentsUpdated(restored);
+    if (restored.length > 0) {
+      onSelectGarment(restored[0]);
+    }
+  };
+
   const handleRestoreHistory = (entry: HistoryEntry) => {
     const foundGarment = garments.find((g) => g.id === entry.garmentId);
     if (foundGarment) {
-      // Update color and forward to mirror
       const restored = { ...foundGarment, currentColor: entry.color };
       StorageService.updateGarmentColor(restored.id, entry.color);
       onSelectGarment(restored);
       onSendToMirror(restored);
     } else {
-      // Reconstruct temporary item from entry
+      const matchedShowcase = SAMPLE_GARMENTS.find(
+        (s) => s.id === entry.garmentId || s.category === entry.garmentCategory
+      );
+      const resolvedImageUrl = entry.imageUrl || matchedShowcase?.imageUrl;
+      const resolvedModelType =
+        entry.garmentModelType === 'image_showcase' || resolvedImageUrl
+          ? 'image_showcase'
+          : 'sample_procedural';
+
       const fallbackItem: GarmentItem = {
         id: entry.garmentId,
         name: entry.garmentName,
@@ -106,8 +119,16 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
         currentColor: entry.color,
         isSample: false,
         createdAt: entry.timestamp,
-        modelType: 'sample_procedural',
-        sampleModelId: entry.garmentCategory === 'trousers' ? 'trousers' : entry.garmentCategory === 'dresses' ? 'dress' : entry.garmentCategory === 'shirts' ? 'overshirt' : 'blazer',
+        modelType: resolvedModelType,
+        imageUrl: resolvedImageUrl,
+        sampleModelId:
+          entry.garmentCategory === 'trousers'
+            ? 'trousers'
+            : entry.garmentCategory === 'dresses'
+            ? 'dress'
+            : entry.garmentCategory === 'shirts'
+            ? 'overshirt'
+            : 'blazer',
       };
       onSelectGarment(fallbackItem);
       onSendToMirror(fallbackItem);
@@ -119,17 +140,16 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600 text-xs font-semibold tracking-wider uppercase border border-stone-200">
-              Section 03
-            </span>
-            <span className="text-xs text-stone-500">Collection & Try-On Logs</span>
+          <div className="flex items-center gap-2 mb-2 text-xs text-stone-500">
+            <span className="font-semibold text-stone-700 uppercase tracking-wider">Section 03</span>
+            <span aria-hidden="true">·</span>
+            <span>Collection & Try-On Logs</span>
           </div>
           <h2 className="text-3xl font-serif-luxury font-medium text-stone-900 tracking-tight">
             My Wardrobe & History
           </h2>
           <p className="text-stone-600 text-sm mt-1 max-w-xl">
-            Browse and manage your personal 3D garment collection, inspect fabric cuts, and review past mirror sessions.
+            Browse curated showcase looks and uploaded 3D garments, customize fabric colorways, and reopen past mirror sessions.
           </p>
         </div>
 
@@ -214,7 +234,7 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
 
           {/* Garments Grid */}
           {filteredGarments.length === 0 ? (
-            <div className="p-12 text-center rounded-2xl bg-white border border-stone-200 space-y-3">
+            <div className="p-12 text-center rounded-2xl bg-white border border-stone-200 space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-stone-100 flex items-center justify-center text-stone-400 mx-auto">
                 <Tag className="w-6 h-6" />
               </div>
@@ -222,39 +242,43 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
               <p className="text-xs text-stone-500 max-w-sm mx-auto">
                 {searchQuery || activeCategory !== 'all'
                   ? 'Try adjusting your search query or category filter.'
-                  : 'Your wardrobe is currently empty. Upload your first 3D garment or restore sample garments.'}
+                  : 'Your wardrobe is currently empty. Restore the 6 showcase looks or upload a 3D garment.'}
               </p>
+              {garments.length === 0 && (
+                <button
+                  type="button"
+                  onClick={handleRestoreShowcase}
+                  className="px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 transition-colors"
+                >
+                  Restore Showcase Lookbook
+                </button>
+              )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
               {filteredGarments.map((garment) => (
                 <div
                   key={garment.id}
-                  className="group rounded-2xl bg-white border border-stone-200 hover:border-stone-300 shadow-xs hover:shadow-md transition-all duration-200 flex flex-col justify-between overflow-hidden"
+                  className="group rounded-2xl bg-white border border-stone-200 hover:border-stone-300 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between overflow-hidden"
                 >
-                  {/* Top Thumbnail / 3D Canvas Preview */}
-                  <div className="relative h-56 bg-stone-100 border-b border-stone-100 overflow-hidden">
-                    <GarmentViewer3D
-                      garment={garment}
-                      height="224px"
-                      showControls={false}
-                    />
+                  {/* Top Studio Look / 3D Canvas Preview */}
+                  <div className="relative h-72 bg-[#F3F2EF] border-b border-stone-100 overflow-hidden">
+                    {garment.modelType === 'image_showcase' ? (
+                      <GarmentShowcaseImage
+                        garment={garment}
+                        className="p-5 group-hover:scale-[1.03] transition-transform duration-300"
+                      />
+                    ) : (
+                      <GarmentViewer3D
+                        garment={garment}
+                        height="288px"
+                        showControls={false}
+                      />
+                    )}
 
-                    {/* Tags */}
-                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                      <span className="px-2 py-0.5 rounded-md bg-white/90 backdrop-blur-xs text-[10px] font-semibold text-stone-700 shadow-xs border border-stone-200/80 uppercase">
-                        Size {garment.size}
-                      </span>
-                      {garment.isSample && (
-                        <span className="px-2 py-0.5 rounded-md bg-stone-900 text-white text-[10px] font-medium shadow-xs">
-                          Sample
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Color Swatch Dot */}
+                    {/* Minimal Color Swatch Dot */}
                     <div
-                      className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full border-2 border-white shadow-xs flex items-center justify-center"
+                      className="absolute top-3 right-3 w-5 h-5 rounded-full border-2 border-white shadow-xs"
                       style={{ backgroundColor: garment.currentColor.hex }}
                       title={`Color: ${garment.currentColor.name}`}
                     />
@@ -263,20 +287,24 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setPreviewGarment(garment)}
-                      className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-stone-900/90 text-white text-xs font-medium backdrop-blur-xs opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shadow-xs"
+                      className="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-stone-900/90 text-white text-xs font-medium backdrop-blur-xs opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1.5 shadow-xs whitespace-nowrap"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Inspect 3D</span>
+                      <span>{garment.modelType === 'user_gltf' ? 'Inspect 3D' : 'Inspect Look'}</span>
                     </button>
                   </div>
 
                   {/* Body Content */}
-                  <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                  <div className="p-5 flex-1 flex flex-col justify-between space-y-3.5">
                     <div>
-                      <p className="text-[11px] font-medium text-stone-400 uppercase tracking-wider">
-                        {garment.brand}
-                      </p>
-                      <h4 className="text-sm font-semibold text-stone-900 line-clamp-1 mt-0.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-stone-500 uppercase tracking-wider">
+                        <span className="truncate">{garment.brand}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="capitalize shrink-0">{garment.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums shrink-0">Size {garment.size}</span>
+                      </div>
+                      <h4 className="text-base font-semibold text-stone-900 line-clamp-1 mt-1">
                         {garment.name}
                       </h4>
                       <p className="text-xs text-stone-500 line-clamp-2 mt-1 leading-relaxed">
@@ -284,11 +312,11 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
                       </p>
                     </div>
 
-                    <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-xs text-stone-500">
-                      <span className="capitalize">{garment.category}</span>
+                    <div className="pt-2.5 border-t border-stone-100 flex items-center justify-between text-xs text-stone-500">
+                      <span>{garment.modelType === 'user_gltf' ? '3D GLB Asset' : 'Showcase Look'}</span>
                       <span className="flex items-center gap-1.5 font-medium text-stone-700">
                         <span
-                          className="w-2.5 h-2.5 rounded-full inline-block"
+                          className="w-2.5 h-2.5 rounded-full inline-block border border-stone-300"
                           style={{ backgroundColor: garment.currentColor.hex }}
                         />
                         {garment.currentColor.name}
@@ -296,14 +324,14 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
                     </div>
 
                     {/* Action Buttons */}
-                    <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
                       <button
                         type="button"
                         onClick={() => {
                           onSelectGarment(garment);
                           onSendToCustomization(garment);
                         }}
-                        className="py-1.5 px-2 rounded-xl border border-stone-200 hover:border-stone-400 hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors flex items-center justify-center gap-1"
+                        className="py-2 px-3 rounded-xl border border-stone-200 hover:border-stone-400 hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
                         title="Customize fabric color and finish"
                       >
                         <Palette className="w-3.5 h-3.5" />
@@ -316,7 +344,7 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
                           onSelectGarment(garment);
                           onSendToMirror(garment);
                         }}
-                        className="py-1.5 px-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1 shadow-xs"
+                        className="py-2 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap"
                         title="Open virtual mirror fitting demo"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
@@ -324,8 +352,8 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
                       </button>
                     </div>
 
-                    {/* Delete button (only if not sample or if user wishes to clean) */}
-                    <div className="flex justify-end pt-1">
+                    {/* Remove Action */}
+                    <div className="flex justify-end pt-0.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -496,17 +524,26 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
               </button>
             </div>
 
-            <div className="p-4">
-              <GarmentViewer3D
-                garment={previewGarment}
-                height="380px"
-                showControls={true}
-              />
+            <div className="p-5">
+              {previewGarment.modelType === 'image_showcase' ? (
+                <div className="h-[380px] rounded-2xl bg-[#F3F2EF] border border-stone-200 flex items-center justify-center p-6 overflow-hidden">
+                  <GarmentShowcaseImage garment={previewGarment} />
+                </div>
+              ) : (
+                <GarmentViewer3D
+                  garment={previewGarment}
+                  height="380px"
+                  showControls={true}
+                />
+              )}
+              <p className="text-xs text-stone-500 mt-3 leading-relaxed">
+                {previewGarment.description}
+              </p>
             </div>
 
             <div className="p-4 bg-stone-50 border-t border-stone-100 flex items-center justify-between">
-              <span className="text-xs text-stone-500">
-                Size {previewGarment.size} • Color: {previewGarment.currentColor.name}
+              <span className="text-xs text-stone-500 tabular-nums">
+                Size {previewGarment.size} · {previewGarment.currentColor.name}
               </span>
               <div className="flex items-center gap-2">
                 <button

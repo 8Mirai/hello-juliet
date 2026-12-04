@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { GarmentColor, GarmentItem, GarmentMaterialFinish } from '../../types';
 import { StorageService } from '../../services/storage';
 import { GarmentViewer3D } from '../3d/GarmentViewer3D';
+import { GarmentShowcaseImage } from '../common/GarmentShowcaseImage';
 import {
   Palette,
   Check,
@@ -148,17 +149,16 @@ export const CustomizationTab: React.FC<CustomizationTabProps> = ({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600 text-xs font-semibold tracking-wider uppercase border border-stone-200">
-              Section 04
-            </span>
-            <span className="text-xs text-stone-500">Fabric & Material Studio</span>
+          <div className="flex items-center gap-2 mb-2 text-xs text-stone-500">
+            <span className="font-semibold text-stone-700 uppercase tracking-wider">Section 04</span>
+            <span aria-hidden="true">·</span>
+            <span>Fabric & Material Studio</span>
           </div>
           <h2 className="text-3xl font-serif-luxury font-medium text-stone-900 tracking-tight">
             Colors & Customization
           </h2>
           <p className="text-stone-600 text-sm mt-1 max-w-xl">
-            Test different fabric dyes and surface finishes on your 3D garments with real-time physical PBR shader rendering.
+            Preview different fabric dyes and surface finishes on your showcase garments and uploaded 3D models.
           </p>
         </div>
 
@@ -201,7 +201,7 @@ export const CustomizationTab: React.FC<CustomizationTabProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onNavigateToMirror(activeGarment)}
+            onClick={handlePreviewInMirror}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800 transition-colors shadow-xs shrink-0"
           >
             <span>Preview in Mirror</span>
@@ -229,22 +229,48 @@ export const CustomizationTab: React.FC<CustomizationTabProps> = ({
             </div>
           </div>
 
-          {/* 3D Model with real-time dynamic material recoloring */}
-          <GarmentViewer3D
-            garment={activeGarment}
-            activeColorOverride={currentColor}
-            height="440px"
-            showControls={true}
-          />
+          {/* Live Garment Preview (Showcase Studio Image or 3D PBR Viewer) */}
+          {activeGarment.modelType === 'image_showcase' ? (
+            <div className="relative h-[440px] w-full rounded-2xl bg-[#F3F2EF] border border-stone-200 shadow-xs flex items-center justify-center p-8 overflow-hidden">
+              <GarmentShowcaseImage
+                garment={activeGarment}
+                activeColorOverride={currentColor}
+              />
+              <div className="absolute top-3.5 left-4 text-left pointer-events-none">
+                <p className="text-[10px] uppercase tracking-wider font-semibold text-stone-500">
+                  {activeGarment.brand}
+                </p>
+                <p className="text-xs font-semibold text-stone-900">
+                  {activeGarment.name}
+                </p>
+              </div>
+              <div className="absolute bottom-3.5 right-4 text-[11px] text-stone-500 pointer-events-none">
+                Studio Garment Dye Preview
+              </div>
+            </div>
+          ) : (
+            <GarmentViewer3D
+              garment={activeGarment}
+              activeColorOverride={currentColor}
+              height="440px"
+              showControls={true}
+            />
+          )}
 
           {/* Technical Info Box */}
           <div className="p-4 rounded-xl bg-stone-100/90 border border-stone-200 text-xs text-stone-600 space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-stone-800">
               <Info className="w-4 h-4 text-stone-600" />
-              <span>PBR Fabric Shader Logic</span>
+              <span>
+                {activeGarment.modelType === 'image_showcase'
+                  ? 'Luminance-Preserving Dye Simulation'
+                  : 'PBR Fabric Shader Logic'}
+              </span>
             </div>
             <p className="leading-relaxed">
-              Recoloring modifies the base albedo and roughness parameters of the garment mesh while preserving secondary details like stitchings, horn buttons, and fabric ambient occlusion maps. Original uploaded files are never destructively overwritten.
+              {activeGarment.modelType === 'image_showcase'
+                ? 'Color customization applies luminance-preserving tinting over the studio photograph so natural seams, shadows, and fabric creases stay visible. Click Reset to Original anytime to restore the unaltered garment look.'
+                : 'Recoloring modifies the base albedo and roughness parameters of the garment mesh while preserving secondary details like stitchings, horn buttons, and fabric ambient occlusion maps. Original uploaded files are never destructively overwritten.'}
             </p>
           </div>
         </div>
@@ -468,7 +494,7 @@ export const CustomizationTab: React.FC<CustomizationTabProps> = ({
 
             <button
               type="button"
-              onClick={() => onNavigateToMirror(activeGarment)}
+              onClick={handlePreviewInMirror}
               className="w-full py-2.5 px-4 rounded-xl border border-stone-300 text-stone-700 text-xs font-medium hover:bg-stone-100 transition-colors flex items-center justify-center gap-2"
             >
               <Sparkles className="w-3.5 h-3.5 text-indigo-600" />

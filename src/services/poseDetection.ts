@@ -13,6 +13,27 @@ export type TrackingStatus =
   | 'body_detected'
   | 'tracking_lost';
 
+export interface WorldJoint {
+  x: number;
+  y: number;
+  z: number;
+  visibility: number;
+}
+
+export interface BodyPoseJoints {
+  leftShoulder: WorldJoint;  // MediaPipe 11 (screen-right in mirrored view)
+  rightShoulder: WorldJoint; // MediaPipe 12 (screen-left in mirrored view)
+  leftElbow: WorldJoint;     // MediaPipe 13 (screen-right in mirrored view)
+  rightElbow: WorldJoint;    // MediaPipe 14 (screen-left in mirrored view)
+  leftWrist: WorldJoint;     // MediaPipe 15
+  rightWrist: WorldJoint;    // MediaPipe 16
+  leftHip: WorldJoint;       // MediaPipe 23 (screen-right in mirrored view)
+  rightHip: WorldJoint;      // MediaPipe 24 (screen-left in mirrored view)
+  leftKnee: WorldJoint;      // MediaPipe 25
+  rightKnee: WorldJoint;     // MediaPipe 26
+  nose: WorldJoint;          // MediaPipe 0
+}
+
 export interface BodyPoseTransform {
   // World space positions for Three.js (mirrored for self-view)
   position: { x: number; y: number; z: number };
@@ -21,6 +42,7 @@ export interface BodyPoseTransform {
   confidence: number;
   shoulderWidth: number;
   torsoHeight: number;
+  joints: BodyPoseJoints;
   landmarks: { x: number; y: number; z: number; visibility: number }[];
 }
 
@@ -133,13 +155,14 @@ const LANDMARK_INDICES = {
 };
 
 /**
- * Calculates smoothed 3D transform for garment positioning based on detected body landmarks.
- * In a mirror view, the camera image is flipped horizontally (mirrored), so X is inverted.
+ * Calculates smoothed 3D transform for collar-pivoted garment positioning based on detected body landmarks.
+ * Camera uses 36deg vertical FOV at z = 3.2; video is mirrored horizontally (-scale-x-100) and fitted with object-cover.
  */
 export function extractBodyPoseTransform(
   result: PoseLandmarkerResult,
   cameraAspect: number,
-  category: GarmentCategory = 'jackets'
+  category: GarmentCategory = 'jackets',
+  videoAspect?: number
 ): BodyPoseTransform | null {
   if (!result.landmarks || result.landmarks.length === 0) return null;
 
@@ -148,87 +171,217 @@ export function extractBodyPoseTransform(
 
   const ls = landmarks[LANDMARK_INDICES.LEFT_SHOULDER];
   const rs = landmarks[LANDMARK_INDICES.RIGHT_SHOULDER];
+  const le = landmarks[LANDMARK_INDICES.LEFT_ELBOW];
+  const re = landmarks[LANDMARK_INDICES.RIGHT_ELBOW];
+  const lw = landmarks[LANDMARK_INDICES.LEFT_WRIST];
+  const rw = landmarks[LANDMARK_INDICES.RIGHT_WRIST];
   const lh = landmarks[LANDMARK_INDICES.LEFT_HIP];
   const rh = landmarks[LANDMARK_INDICES.RIGHT_HIP];
+  const lk = landmarks[LANDMARK_INDICES.LEFT_KNEE];
+  const rk = landmarks[LANDMARK_INDICES.RIGHT_KNEE];
+  const nose = landmarks[LANDMARK_INDICES.NOSE];
 
   // Check shoulder visibility
   const shoulderConfidence = Math.min(ls.visibility ?? 0.8, rs.visibility ?? 0.8);
   if (shoulderConfidence < 0.3) return null;
 
-  // In mirror reflection (CSS -scale-x-100), user's right shoulder appears on screen-left,
-  // and user's left shoulder appears on screen-right.
-  // Normalized coords: x in [0, 1] (0=left, 1=right of raw video frame)
-  // Mirrored x: (1 - x)
+  // Mirrored horizontal coords: screen-left is user's right shoulder (rs), screen-right is user's left shoulder (ls)
   const lsX = 1 - ls.x;
   const rsX = 1 - rs.x;
-  const lhX = 1 - lh.x;
-  const rhX = 1 - rh.x;
 
-  // Screen-space 3D field of view sizing at Z=0
-  // Perspective camera standard: visible height ~ 2.2 units at z=3.2
-  const viewHeight = 2.4;
-  const viewWidth = viewHeight * cameraAspect;
+  // Exact Three.js PerspectiveCamera frustum at z = 0 (camera at z = 3.2, fov = 36 deg)
+  const frustumHeight = 2 * 3.2 * Math.tan((36 * Math.PI) / 360); // ~2.0795
+  const frustumWidth = frustumHeight * cameraAspect;
 
-  // 1. Shoulders in 3D world space
-  const shoulderMidX = ((lsX + rsX) / 2 - 0.5) * viewWidth;
-  const shoulderMidY = (0.5 - (ls.y + rs.y) / 2) * viewHeight;
-  const shoulderWidthNorm = Math.hypot(lsX - rsX, ls.y - rs.y);
-
-  // 2. Hips in 3D world space (fallback if occluded)
-  const hasHips = (lh.visibility ?? 0.5) > 0.3 && (rh.visibility ?? 0.5) > 0.3;
-  const hipMidX = hasHips ? ((lhX + rhX) / 2 - 0.5) * viewWidth : shoulderMidX;
-  const hipMidY = hasHips ? (0.5 - (lh.y + rh.y) / 2) * viewHeight : shoulderMidY - 0.7;
-  const torsoHeightNorm = Math.hypot(shoulderMidX - hipMidX, shoulderMidY - hipMidY);
-
-  // 3. Roll angle (Z rotation) from shoulder tilt
-  // Screen-left is rsX, Screen-right is lsX
-  const rollAngle = Math.atan2(ls.y - rs.y, lsX - rsX);
-
-  // 4. Yaw angle (Y rotation) estimated from depth difference between shoulders
-  const depthDiff = (ls.z - rs.z) * 2.5;
-  const yawAngle = Math.max(-0.6, Math.min(0.6, depthDiff));
-
-  // 5. Pitch angle (X rotation) from torso forward/backward lean
-  const pitchAngle = Math.max(-0.35, Math.min(0.35, ((ls.z + rs.z) / 2 - (lh.z + rh.z) / 2) * 1.5));
-
-  // 6. Scale estimation: baseline shoulder width is ~0.26 in normalized video frame
-  const baselineWidth = 0.28;
-  const computedScale = Math.max(0.6, Math.min(1.7, (shoulderWidthNorm / baselineWidth) * 1.15));
-
-  // Determine target placement based on garment category
-  let posX = shoulderMidX;
-  let posY = shoulderMidY;
-  let posZ = 0.05; // Slightly in front of body
-
-  if (category === 'trousers' || category === 'skirts') {
-    // Center at hips
-    posX = hipMidX;
-    posY = hipMidY - 0.35 * computedScale;
-  } else if (category === 'dresses') {
-    // Center around upper torso
-    posX = (shoulderMidX * 0.7 + hipMidX * 0.3);
-    posY = shoulderMidY - 0.3 * computedScale;
+  // Account for CSS object-cover crop between raw webcam stream aspect and mirror viewport aspect
+  const srcAspect = videoAspect && videoAspect > 0 ? videoAspect : cameraAspect;
+  let coverWidth = frustumWidth;
+  let coverHeight = frustumHeight;
+  if (srcAspect > cameraAspect) {
+    coverWidth = frustumHeight * srcAspect;
   } else {
-    // Jackets, Shirts, Tops
-    posX = shoulderMidX;
-    posY = shoulderMidY - 0.16 * computedScale;
+    coverHeight = frustumWidth / srcAspect;
   }
 
-  // Flattened landmarks for overlay rendering
+  const toWorldX = (nx: number) => (nx - 0.5) * coverWidth;
+  const toWorldY = (ny: number) => (0.5 - ny) * coverHeight;
+  // MediaPipe z is negative toward the camera; Three.js +Z is toward the camera
+  const toWorldZ = (nz: number) => -nz * coverWidth * 0.42;
+
+  const toMirroredWorldJoint = (lm: { x: number; y: number; z: number; visibility?: number }): WorldJoint => ({
+    x: toWorldX(1 - lm.x),
+    y: toWorldY(lm.y),
+    z: toWorldZ(lm.z),
+    visibility: lm.visibility ?? 0.8,
+  });
+
+  // 1. Shoulders (landmarks 11 & 12) in 3D world space
+  const leftShoulder = toMirroredWorldJoint(ls);
+  const rightShoulder = toMirroredWorldJoint(rs);
+
+  const shoulderMidX = (leftShoulder.x + rightShoulder.x) / 2;
+  const shoulderMidY = (leftShoulder.y + rightShoulder.y) / 2;
+
+  // 2D/3D Euclidean distance between shoulders 11 and 12 in world units
+  const shoulderDist2D = Math.hypot(leftShoulder.x - rightShoulder.x, leftShoulder.y - rightShoulder.y);
+  const shoulderDepthDelta = leftShoulder.z - rightShoulder.z;
+  const shoulderDist3D = Math.hypot(shoulderDist2D, shoulderDepthDelta);
+
+  // 2. Z-Roll rotation: Three.js +Y is up (opposite image Y) and +Z rotates counter-clockwise.
+  const dx = lsX - rsX;
+  const safeDx = Math.abs(dx) < 0.02 ? (dx >= 0 ? 0.02 : -0.02) : dx;
+  const rawRoll = safeDx > 0 ? Math.atan2(rs.y - ls.y, safeDx) : 0;
+  const rollAngle = Math.max(-0.75, Math.min(0.75, rawRoll));
+
+  // Torso downward unit direction perpendicular to shoulder bar
+  const downDirX = Math.sin(rollAngle);
+  const downDirY = -Math.cos(rollAngle);
+
+  // 3. Hips (landmarks 23 & 24) in 3D world space with anatomical fallback if cropped/occluded
+  const hasLeftHip = (lh.visibility ?? 0.5) > 0.3;
+  const hasRightHip = (rh.visibility ?? 0.5) > 0.3;
+  const fallbackTorsoH = shoulderDist3D * 1.48;
+  const shoulderVecX = leftShoulder.x - rightShoulder.x;
+  const shoulderVecY = leftShoulder.y - rightShoulder.y;
+
+  const leftHip: WorldJoint = hasLeftHip
+    ? toMirroredWorldJoint(lh)
+    : {
+        x: shoulderMidX + shoulderVecX * 0.36 + downDirX * fallbackTorsoH,
+        y: shoulderMidY + shoulderVecY * 0.36 + downDirY * fallbackTorsoH,
+        z: leftShoulder.z * 0.7,
+        visibility: 0.4,
+      };
+  const rightHip: WorldJoint = hasRightHip
+    ? toMirroredWorldJoint(rh)
+    : {
+        x: shoulderMidX - shoulderVecX * 0.36 + downDirX * fallbackTorsoH,
+        y: shoulderMidY - shoulderVecY * 0.36 + downDirY * fallbackTorsoH,
+        z: rightShoulder.z * 0.7,
+        visibility: 0.4,
+      };
+
+  const hipMidX = (leftHip.x + rightHip.x) / 2;
+  const hipMidY = (leftHip.y + rightHip.y) / 2;
+  const torsoHeightWorld = Math.max(0.35, Math.hypot(shoulderMidX - hipMidX, shoulderMidY - hipMidY));
+
+  // 4. Elbows (landmarks 13 & 14) with natural downward arm fallback if cropped/occluded
+  const armDrop = Math.max(torsoHeightWorld * 0.56, shoulderDist3D * 0.85);
+  const leftElbow: WorldJoint =
+    le && (le.visibility ?? 0) > 0.32
+      ? toMirroredWorldJoint(le)
+      : {
+          x: leftShoulder.x + downDirX * armDrop + shoulderVecX * 0.16,
+          y: leftShoulder.y + downDirY * armDrop + shoulderVecY * 0.16,
+          z: leftShoulder.z,
+          visibility: 0.35,
+        };
+  const rightElbow: WorldJoint =
+    re && (re.visibility ?? 0) > 0.32
+      ? toMirroredWorldJoint(re)
+      : {
+          x: rightShoulder.x + downDirX * armDrop - shoulderVecX * 0.16,
+          y: rightShoulder.y + downDirY * armDrop - shoulderVecY * 0.16,
+          z: rightShoulder.z,
+          visibility: 0.35,
+        };
+
+  // Wrists (15, 16), Knees (25, 26), Nose (0)
+  const leftWrist: WorldJoint =
+    lw && (lw.visibility ?? 0) > 0.28
+      ? toMirroredWorldJoint(lw)
+      : {
+          x: leftElbow.x + downDirX * armDrop * 0.85,
+          y: leftElbow.y + downDirY * armDrop * 0.85,
+          z: leftElbow.z,
+          visibility: 0.2,
+        };
+  const rightWrist: WorldJoint =
+    rw && (rw.visibility ?? 0) > 0.28
+      ? toMirroredWorldJoint(rw)
+      : {
+          x: rightElbow.x + downDirX * armDrop * 0.85,
+          y: rightElbow.y + downDirY * armDrop * 0.85,
+          z: rightElbow.z,
+          visibility: 0.2,
+        };
+
+  const legDrop = torsoHeightWorld * 0.88;
+  const leftKnee: WorldJoint =
+    lk && (lk.visibility ?? 0) > 0.28
+      ? toMirroredWorldJoint(lk)
+      : { x: leftHip.x, y: leftHip.y - legDrop, z: leftHip.z, visibility: 0.2 };
+  const rightKnee: WorldJoint =
+    rk && (rk.visibility ?? 0) > 0.28
+      ? toMirroredWorldJoint(rk)
+      : { x: rightHip.x, y: rightHip.y - legDrop, z: rightHip.z, visibility: 0.2 };
+
+  const noseJoint: WorldJoint =
+    nose && (nose.visibility ?? 0) > 0.3
+      ? toMirroredWorldJoint(nose)
+      : {
+          x: shoulderMidX - downDirX * shoulderDist3D * 0.55,
+          y: shoulderMidY - downDirY * shoulderDist3D * 0.55,
+          z: (leftShoulder.z + rightShoulder.z) * 0.5 + 0.04,
+          visibility: 0.3,
+        };
+
+  // 5. Y-Yaw rotation from depth difference (rightShoulder.z - leftShoulder.z)
+  const yawAngle = Math.max(-0.75, Math.min(0.75, -(rs.z - ls.z) * 2.2));
+
+  // 6. X-Pitch rotation from torso lean
+  const pitchAngle =
+    hasLeftHip && hasRightHip
+      ? Math.max(-0.35, Math.min(0.35, ((ls.z + rs.z) / 2 - (lh.z + rh.z) / 2) * 1.4))
+      : 0;
+
+  // 7. Scale calibration: normalized garment shoulder width at scale=1 is ~0.68 world units
+  const SHOULDER_CALIBRATION = 1 / 0.68;
+  const computedScale = Math.max(0.45, Math.min(2.4, shoulderDist3D * SHOULDER_CALIBRATION));
+
+  // 8. Collar & Neckline Lock: anchor top center DIRECTLY between landmarks 11 and 12 (zero downward drop)
+  let posX = shoulderMidX;
+  let posY = shoulderMidY;
+  const posZ = 0.06;
+
+  if (category === 'trousers' || category === 'skirts') {
+    posX = hipMidX;
+    posY = hipMidY;
+  } else if (category === 'dresses') {
+    posX = shoulderMidX;
+    posY = shoulderMidY;
+  }
+
+  // Map normalized video landmarks into mirrored container [0..1] space for 2D skeleton overlay
+  const scaleX = coverWidth / frustumWidth;
+  const scaleY = coverHeight / frustumHeight;
   const mappedLandmarks = landmarks.map((lm) => ({
-    x: 1 - lm.x, // Mirrored
-    y: lm.y,
+    x: 0.5 + (1 - lm.x - 0.5) * scaleX,
+    y: 0.5 + (lm.y - 0.5) * scaleY,
     z: lm.z,
     visibility: lm.visibility ?? 0.8,
   }));
 
   return {
     position: { x: posX, y: posY, z: posZ },
-    rotation: { x: pitchAngle * 0.4, y: yawAngle * 0.8, z: rollAngle },
+    rotation: { x: pitchAngle * 0.4, y: yawAngle, z: rollAngle },
     scale: computedScale,
     confidence: Number(shoulderConfidence.toFixed(2)),
-    shoulderWidth: Number((shoulderWidthNorm * 100).toFixed(1)),
-    torsoHeight: Number((torsoHeightNorm * 100).toFixed(1)),
+    shoulderWidth: Number((shoulderDist3D * 100).toFixed(1)),
+    torsoHeight: Number((torsoHeightWorld * 100).toFixed(1)),
+    joints: {
+      leftShoulder,
+      rightShoulder,
+      leftElbow,
+      rightElbow,
+      leftWrist,
+      rightWrist,
+      leftHip,
+      rightHip,
+      leftKnee,
+      rightKnee,
+      nose: noseJoint,
+    },
     landmarks: mappedLandmarks,
   };
 }
