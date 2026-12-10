@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { BodyMeasurements, GarmentItem, HistoryEntry } from '../../types';
 import { GarmentViewer3D } from '../3d/GarmentViewer3D';
 import { renderTintedGarmentToCanvas } from '../../utils/garmentImageTint';
+import { launchAnywearPopup } from '../../utils/anywear';
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,6 +15,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Upload,
+  Video,
   Wand2,
   X,
 } from 'lucide-react';
@@ -28,7 +30,8 @@ interface MirrorTabProps {
   onEditFitProfile?: () => void;
 }
 
-type TryOnSpaceId = 'kolors' | 'idm-vton' | 'weshop';
+type TryOnSpaceId = 'kolors' | 'idm-vton' | 'weshop' | 'gemini';
+type ApiEngineId = 'kolors' | 'idm-vton' | 'gemini';
 
 interface TryOnSpaceOption {
   id: TryOnSpaceId;
@@ -36,6 +39,7 @@ interface TryOnSpaceOption {
   subtitle: string;
   url: string; // public Space page (used for the embedded studio / fullscreen link)
   apiEnabled: boolean; // false = embedded studio only (no public zero-key API)
+  embeddable: boolean; // false = no public page that can be shown in the embedded studio iframe
 }
 
 const TRY_ON_SPACES: TryOnSpaceOption[] = [
@@ -45,6 +49,7 @@ const TRY_ON_SPACES: TryOnSpaceOption[] = [
     subtitle: 'Kwai-Kolors/Kolors-Virtual-Try-On',
     url: 'https://kwai-kolors-kolors-virtual-try-on.hf.space',
     apiEnabled: true,
+    embeddable: true,
   },
   {
     id: 'idm-vton',
@@ -52,6 +57,7 @@ const TRY_ON_SPACES: TryOnSpaceOption[] = [
     subtitle: 'yisol/IDM-VTON',
     url: 'https://yisol-idm-vton.hf.space',
     apiEnabled: true,
+    embeddable: true,
   },
   {
     id: 'weshop',
@@ -59,6 +65,15 @@ const TRY_ON_SPACES: TryOnSpaceOption[] = [
     subtitle: 'WeShopAI/WeShopAI-Virtual-Try-On (embedded only)',
     url: 'https://weshopai-weshopai-virtual-try-on.hf.space',
     apiEnabled: false,
+    embeddable: true,
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    subtitle: 'gemini-2.5-flash-image (server-side API)',
+    url: 'https://aistudio.google.com/',
+    apiEnabled: true,
+    embeddable: false,
   },
 ];
 
@@ -68,7 +83,7 @@ interface TryOnApiResponse {
   ok: boolean;
   engine?: string;
   engineLabel?: string;
-  imageUrl?: string;
+  imageUrl?: string | null;
   imageDataUrl?: string | null;
   error?: string;
 }
@@ -93,7 +108,7 @@ async function blobToJpegDataUrl(blob: Blob, maxSide: number, quality = 0.88): P
 async function requestTryOn(payload: {
   personImage: string;
   garmentImage: string;
-  engine: 'kolors' | 'idm-vton' | 'auto';
+  engine: ApiEngineId | 'auto';
   garmentDescription: string;
 }): Promise<TryOnApiResponse> {
   const controller = new AbortController();
@@ -143,6 +158,9 @@ function friendlyError(err: unknown): string {
   if (/quota|zerogpu|gpu/i.test(msg)) {
     return 'The free shared GPU is busy right now. Try another engine or wait a minute.';
   }
+  if (/GEMINI_API_KEY/i.test(msg)) {
+    return 'Gemini is not configured on the server yet (missing GEMINI_API_KEY).';
+  }
   return msg || 'The try-on service did not respond.';
 }
 
@@ -187,6 +205,9 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
   const [resultUrl, setResultUrl] = useState<string | null>(null);
   const [resultEngineLabel, setResultEngineLabel] = useState<string>('');
   const photoInputRef = useRef<HTMLInputElement>(null);
+
+  // Real Anywear live camera launcher (popup fallback)
+  const [anywearNotice, setAnywearNotice] = useState<string>('');
 
   const activeSpace =
     TRY_ON_SPACES.find((space) => space.id === activeSpaceId) || TRY_ON_SPACES[0];
@@ -390,12 +411,13 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         .join(', ');
 
       const chosen = TRY_ON_SPACES.find((sp) => sp.id === activeSpaceId);
-      const engine: 'kolors' | 'idm-vton' | 'auto' =
-        chosen && chosen.apiEnabled ? (chosen.id as 'kolors' | 'idm-vton') : 'auto';
+      const engine: ApiEngineId | 'auto' =
+        chosen && chosen.apiEnabled ? (chosen.id as ApiEngineId) : 'auto';
 
       setTryOnMessage('Dressing you… this can take up to a minute on the free GPU.');
 
-      // The server tries the chosen engine first, then the other one automatically.
+      // The server tries the chosen engine first, then the others automatically
+      // (Gemini is the last-resort fallback when the Hugging Face Spaces fail).
       const result = await requestTryOn({
         personImage,
         garmentImage,
@@ -407,8 +429,8 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
       if (!finalUrl) throw new Error('The try-on finished but returned no image.');
 
       setResultUrl(finalUrl);
-      setResultEngineLabel(result.engineLabel || 'Hugging Face');
-      if (result.engine === 'kolors' || result.engine === 'idm-vton') {
+      setResultEngineLabel(result.engineLabel || 'AI engine');
+      if (result.engine === 'kolors' || result.engine === 'idm-vton' || result.engine === 'gemini') {
         setActiveSpaceId(result.engine);
       }
       setTryOnStatus('done');
@@ -416,8 +438,30 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
     } catch (err) {
       console.warn('[Mirrora] try-on failed', err);
       setTryOnStatus('error');
-      setTryOnMessage(`${friendlyError(err)} You can also use the embedded studio below.`);
+      setTryOnMessage(
+        `${friendlyError(err)}${
+          activeSpace.embeddable ? ' You can also use the embedded studio below.' : ''
+        }`
+      );
     }
+  };
+
+  /**
+   * Opens the real Anywear live-camera studio in its own window. This is the backup for when the
+   * in-page Anywear panel shows "anywear.decart.ai refused to connect" on this host.
+   * Must stay synchronous (no await before window.open) so popup blockers allow it.
+   */
+  const handleOpenAnywearPopup = () => {
+    const result = launchAnywearPopup(selected?.imageUrl);
+    if (!result.opened) {
+      setAnywearNotice('Your browser blocked the popup. Allow popups for this site and try again.');
+      return;
+    }
+    setAnywearNotice(
+      result.garmentUrl
+        ? 'Anywear opened in a new window. Allow camera access, then drag the garment in (its image link was copied to your clipboard).'
+        : 'Anywear opened in a new window. Allow camera access to start the live try-on.'
+    );
   };
 
   const handleDownloadResult = async () => {
@@ -454,7 +498,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
             Snapshot Try-On
           </h2>
           <p className="text-stone-600 text-sm mt-1 max-w-2xl">
-            Pick a garment from My Wardrobe, upload your photo, and press Dress Me. Powered by free public try-on models, with no API key or billing.
+            Pick a garment from My Wardrobe, upload your photo, and press Dress Me. Choose Kolors, IDM-VTON, WeShop AI or Gemini, or go live with the Anywear camera try-on.
           </p>
         </div>
 
@@ -646,6 +690,36 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         </div>
       </section>
 
+      {/* Real Anywear live camera try-on (Decart). The in-page widget is loaded from index.html. */}
+      <section className="rounded-2xl bg-white border border-stone-200 shadow-xs p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
+            <Video className="w-4 h-4 text-indigo-700" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-stone-900">Live Camera Try-On · Anywear</p>
+            <p className="text-xs text-stone-500 mt-0.5">
+              Real-time AI clothing on your live camera. Use the floating Try-On button on this page, or
+              open Anywear in its own window if the panel shows “refused to connect”.
+            </p>
+            {anywearNotice && (
+              <p className="text-[11px] text-indigo-800 mt-1.5" role="status">
+                {anywearNotice}
+              </p>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleOpenAnywearPopup}
+          className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+        >
+          <Video className="w-3.5 h-3.5" />
+          <span>Open Anywear Live Camera</span>
+          <ExternalLink className="w-3.5 h-3.5" />
+        </button>
+      </section>
+
       {/* Dress Me panel */}
       <section className="rounded-3xl bg-white border border-stone-200 shadow-xs overflow-hidden">
         <div className="px-4 py-3 border-b border-stone-200 bg-stone-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -822,13 +896,15 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
           )}
 
           <p className="text-[11px] text-stone-500">
-            Free public Hugging Face models: your photo is sent through Mirrora's server to the selected Space to
-            generate the result. If one engine is busy, Mirrora automatically tries the next.
+            Your photo is sent through Mirrora's server to the selected engine (Hugging Face Spaces or Gemini) to
+            generate the result. If one engine is busy or fails, Mirrora automatically tries the next, with
+            Gemini as the final fallback.
           </p>
         </div>
       </section>
 
       {/* Embedded studio (manual backup) */}
+      {activeSpace.embeddable && (
       <section className="rounded-3xl bg-white border border-stone-200 shadow-xs overflow-hidden">
         <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-stone-50/70">
           <button
@@ -874,6 +950,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
           />
         )}
       </section>
+      )}
     </div>
   );
 };
