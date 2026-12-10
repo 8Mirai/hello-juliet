@@ -1,6 +1,7 @@
 {
   "name": "MIRRORA — Smart Virtual Clothing Mirror",
   "description": "Smart virtual clothing mirror with 3D garment exploration, realistic color customization, user body measurement profiles, and virtual mirror fitting preview.",
-  "requestFramePermissions": ["camera"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "requestFramePermissions": [
+    "camera"
+  ]
 }
