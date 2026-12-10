@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { BodyMeasurements, GarmentItem, HistoryEntry } from '../../types';
 import { GarmentViewer3D } from '../3d/GarmentViewer3D';
 import { renderTintedGarmentToCanvas } from '../../utils/garmentImageTint';
-import { Client, handle_file } from '@gradio/client';
 import {
   AlertCircle,
   ArrowLeft,
@@ -36,7 +35,6 @@ interface TryOnSpaceOption {
   label: string;
   subtitle: string;
   url: string; // public Space page (used for the embedded studio / fullscreen link)
-  spaceId: string; // "owner/space" id used by @gradio/client
   apiEnabled: boolean; // false = embedded studio only (no public zero-key API)
 }
 
@@ -46,7 +44,6 @@ const TRY_ON_SPACES: TryOnSpaceOption[] = [
     label: 'Kolors',
     subtitle: 'Kwai-Kolors/Kolors-Virtual-Try-On',
     url: 'https://kwai-kolors-kolors-virtual-try-on.hf.space',
-    spaceId: 'Kwai-Kolors/Kolors-Virtual-Try-On',
     apiEnabled: true,
   },
   {
@@ -54,7 +51,6 @@ const TRY_ON_SPACES: TryOnSpaceOption[] = [
     label: 'IDM-VTON',
     subtitle: 'yisol/IDM-VTON',
     url: 'https://yisol-idm-vton.hf.space',
-    spaceId: 'yisol/IDM-VTON',
     apiEnabled: true,
   },
   {
@@ -62,94 +58,84 @@ const TRY_ON_SPACES: TryOnSpaceOption[] = [
     label: 'WeShop AI',
     subtitle: 'WeShopAI/WeShopAI-Virtual-Try-On (embedded only)',
     url: 'https://weshopai-weshopai-virtual-try-on.hf.space',
-    spaceId: 'WeShopAI/WeShopAI-Virtual-Try-On',
     apiEnabled: false,
   },
 ];
 
 type TryOnStatus = 'idle' | 'running' | 'done' | 'error';
 
-/** Pulls a displayable URL out of whatever shape a Gradio image output has. */
-function extractImageUrl(output: unknown): string | null {
-  if (!output) return null;
-  if (typeof output === 'string') return output;
-  if (typeof output === 'object') {
-    const o = output as { url?: string; path?: string };
-    return o.url || o.path || null;
-  }
-  return null;
+interface TryOnApiResponse {
+  ok: boolean;
+  engine?: string;
+  engineLabel?: string;
+  imageUrl?: string;
+  imageDataUrl?: string | null;
+  error?: string;
 }
 
-/** Downscale a user photo (max 1024px) so uploads to the free GPU Spaces stay fast. */
-async function fileToResizedBlob(file: File, maxSide = 1024): Promise<Blob> {
-  const bitmap = await createImageBitmap(file);
+/** Re-encode any image Blob as a downscaled JPEG data URL (keeps the POST body small). */
+async function blobToJpegDataUrl(blob: Blob, maxSide: number, quality = 0.88): Promise<string> {
+  const bitmap = await createImageBitmap(blob);
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas is not available in this browser.');
+  // White background so transparent garment PNGs do not turn black as JPEG.
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) =>
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error('Could not read your photo.'))),
-      'image/jpeg',
-      0.92
-    )
-  );
+  return canvas.toDataURL('image/jpeg', quality);
 }
 
-/** Calls one public Hugging Face Space through the Gradio client (no API key). */
-async function runSpaceTryOn(
-  space: TryOnSpaceOption,
-  personBlob: Blob,
-  garmentBlob: Blob,
-  garmentDescription: string
-): Promise<string> {
-  const client = await Client.connect(space.spaceId);
+/** Sends both images to our own serverless function, which talks to the Gradio Spaces. */
+async function requestTryOn(payload: {
+  personImage: string;
+  garmentImage: string;
+  engine: 'kolors' | 'idm-vton' | 'auto';
+  garmentDescription: string;
+}): Promise<TryOnApiResponse> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 75_000);
 
-  if (space.id === 'kolors') {
-    const result = await client.predict('/tryon', {
-      person_img: handle_file(personBlob),
-      garment_img: handle_file(garmentBlob),
-      seed: 0,
-      randomize_seed: true,
+  try {
+    const response = await fetch('/api/tryon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
     });
-    const data = (result as { data: unknown[] }).data;
-    const url = extractImageUrl(data?.[0]);
-    if (!url) {
-      throw new Error(
-        typeof data?.[2] === 'string' && data[2]
-          ? `Kolors: ${data[2]}`
-          : 'Kolors returned no image.'
-      );
+
+    // Vercel can answer with plain text/HTML (413, 504, ...), so parse defensively.
+    const raw = await response.text();
+    let json: TryOnApiResponse | null = null;
+    try {
+      json = JSON.parse(raw) as TryOnApiResponse;
+    } catch {
+      json = null;
     }
-    return url;
-  }
 
-  if (space.id === 'idm-vton') {
-    const result = await client.predict('/tryon', {
-      dict: {
-        background: handle_file(personBlob),
-        layers: [],
-        composite: null,
-      },
-      garm_img: handle_file(garmentBlob),
-      garment_des: garmentDescription,
-      is_checked: true, // auto-masking
-      is_checked_crop: false,
-      denoise_steps: 30,
-      seed: 42,
-    });
-    const data = (result as { data: unknown[] }).data;
-    const url = extractImageUrl(data?.[0]);
-    if (!url) throw new Error('IDM-VTON returned no image.');
-    return url;
+    if (!response.ok || !json?.ok) {
+      if (json?.error) throw new Error(json.error);
+      if (response.status === 413) throw new Error('Your photo is too large. Try a smaller image.');
+      if (response.status === 504 || response.status === 408) {
+        throw new Error('The try-on took too long. Please try again.');
+      }
+      if (response.status === 404) {
+        throw new Error('The /api/tryon endpoint was not found. Is the api/ folder deployed?');
+      }
+      throw new Error(`Try-on request failed (HTTP ${response.status}).`);
+    }
+    return json;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('The try-on took too long. Please try again.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
   }
-
-  throw new Error(`${space.label} has no public API; use the embedded studio below.`);
 }
 
 function friendlyError(err: unknown): string {
@@ -384,12 +370,14 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
     }
 
     setTryOnStatus('running');
+    setTryOnMessage('Preparing your images…');
     setResultUrl(null);
 
     try {
-      const [personBlob, garmentBlob] = await Promise.all([
-        fileToResizedBlob(personFile),
-        getGarmentBlob(),
+      const garmentBlob = await getGarmentBlob();
+      const [personImage, garmentImage] = await Promise.all([
+        blobToJpegDataUrl(personFile, 1024),
+        blobToJpegDataUrl(garmentBlob, 768),
       ]);
 
       const description = [
@@ -401,39 +389,34 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         .filter(Boolean)
         .join(', ');
 
-      // Selected engine first, then the other API-enabled engines as automatic backups.
       const chosen = TRY_ON_SPACES.find((sp) => sp.id === activeSpaceId);
-      const order = [
-        ...(chosen && chosen.apiEnabled ? [chosen] : []),
-        ...TRY_ON_SPACES.filter((sp) => sp.apiEnabled && sp.id !== chosen?.id),
-      ];
+      const engine: 'kolors' | 'idm-vton' | 'auto' =
+        chosen && chosen.apiEnabled ? (chosen.id as 'kolors' | 'idm-vton') : 'auto';
 
-      if (order.length === 0) {
-        throw new Error('No API-enabled engines available.');
-      }
+      setTryOnMessage('Dressing you… this can take up to a minute on the free GPU.');
 
-      let lastError: unknown = null;
-      for (const space of order) {
-        try {
-          setTryOnMessage(`Dressing you with ${space.label}… this can take 20–60 seconds on the free GPU.`);
-          const url = await runSpaceTryOn(space, personBlob, garmentBlob, description);
-          setResultUrl(url);
-          setResultEngineLabel(space.label);
-          setActiveSpaceId(space.id);
-          setTryOnStatus('done');
-          setTryOnMessage('');
-          return;
-        } catch (err) {
-          lastError = err;
-          console.warn(`[Mirrora] ${space.label} try-on failed`, err);
-        }
+      // The server tries the chosen engine first, then the other one automatically.
+      const result = await requestTryOn({
+        personImage,
+        garmentImage,
+        engine,
+        garmentDescription: description,
+      });
+
+      const finalUrl = result.imageDataUrl || result.imageUrl || null;
+      if (!finalUrl) throw new Error('The try-on finished but returned no image.');
+
+      setResultUrl(finalUrl);
+      setResultEngineLabel(result.engineLabel || 'Hugging Face');
+      if (result.engine === 'kolors' || result.engine === 'idm-vton') {
+        setActiveSpaceId(result.engine);
       }
-      throw lastError ?? new Error('All engines failed.');
+      setTryOnStatus('done');
+      setTryOnMessage('');
     } catch (err) {
+      console.warn('[Mirrora] try-on failed', err);
       setTryOnStatus('error');
-      setTryOnMessage(
-        `${friendlyError(err)} You can also use the embedded studio below.`
-      );
+      setTryOnMessage(`${friendlyError(err)} You can also use the embedded studio below.`);
     }
   };
 
@@ -839,8 +822,8 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
           )}
 
           <p className="text-[11px] text-stone-500">
-            Free public Hugging Face models: your photo is sent to the selected Space to generate the
-            result. If one engine is busy, Mirrora automatically tries the next.
+            Free public Hugging Face models: your photo is sent through Mirrora's server to the selected Space to
+            generate the result. If one engine is busy, Mirrora automatically tries the next.
           </p>
         </div>
       </section>
