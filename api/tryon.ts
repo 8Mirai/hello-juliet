@@ -5,13 +5,26 @@ import { Client, handle_file } from '@gradio/client';
 // (Pro / Fluid compute can raise it). Mirror it in vercel.json if it is ignored.
 export const config = { maxDuration: 60 };
 
-type EngineId = 'kolors' | 'idm-vton';
+type HfEngineId = 'kolors' | 'idm-vton';
+type EngineId = HfEngineId | 'gemini';
 type RequestedEngine = EngineId | 'auto';
 
-const ENGINES: Record<EngineId, { label: string; spaceId: string }> = {
+const HF_ENGINES: Record<HfEngineId, { label: string; spaceId: string }> = {
   kolors: { label: 'Kolors', spaceId: 'Kwai-Kolors/Kolors-Virtual-Try-On' },
   'idm-vton': { label: 'IDM-VTON', spaceId: 'yisol/IDM-VTON' },
 };
+
+const ENGINE_LABELS: Record<EngineId, string> = {
+  kolors: HF_ENGINES.kolors.label,
+  'idm-vton': HF_ENGINES['idm-vton'].label,
+  gemini: 'Gemini',
+};
+
+// Gemini image model, called through Google's REST API (no extra npm package needed).
+const GEMINI_MODEL = 'gemini-2.5-flash-image';
+const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+// Raw image bytes we are willing to return inline (base64 grows ~33%, Vercel caps responses at ~4.5 MB).
+const MAX_GEMINI_RESULT_BYTES = 3 * 1024 * 1024;
 
 // Vercel serverless request bodies are limited to ~4.5 MB.
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -20,8 +33,12 @@ const MAX_INLINE_RESULT_BYTES = 3 * 1024 * 1024;
 // Total time we allow ourselves, leaving headroom under maxDuration.
 const TOTAL_BUDGET_MS = 55_000;
 // When a fallback engine exists, cap the first engine so the second still gets a chance.
-const FIRST_ENGINE_CAP_MS = 35_000;
+const FIRST_ENGINE_CAP_MS = 30_000;
 const MIN_ATTEMPT_MS = 8_000;
+// Time we keep in reserve for engines that come later in the order, so a slow Hugging Face
+// Space cannot eat the whole budget before the fallback gets its turn.
+const RESERVE_HF_MS = 10_000;
+const RESERVE_GEMINI_MS = 18_000;
 
 class HttpError extends Error {
   status: number;
@@ -92,6 +109,10 @@ function dataUrlToBlob(dataUrl: unknown, field: string): Blob {
   return new Blob([new Uint8Array(bytes)], { type: match[1] });
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  return Buffer.from(await blob.arrayBuffer()).toString('base64');
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(
@@ -121,8 +142,8 @@ function extractImageUrl(output: unknown): string | null {
   return null;
 }
 
-async function runEngine(
-  engine: EngineId,
+async function runHfEngine(
+  engine: HfEngineId,
   person: Blob,
   garment: Blob,
   description: string
@@ -136,7 +157,7 @@ async function runEngine(
     options.token = token;
   }
 
-  const client = await Client.connect(ENGINES[engine].spaceId, options as never);
+  const client = await Client.connect(HF_ENGINES[engine].spaceId, options as never);
 
   if (engine === 'kolors') {
     const result = await client.predict('/tryon', {
@@ -172,6 +193,109 @@ async function runEngine(
   const url = extractImageUrl(data?.[0]);
   if (!url) throw new Error('No image returned.');
   return url;
+}
+
+interface GeminiPart {
+  text?: string;
+  inlineData?: { mimeType?: string; data?: string };
+  inline_data?: { mime_type?: string; data?: string };
+}
+
+interface GeminiResponse {
+  candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>;
+  promptFeedback?: { blockReason?: string };
+  error?: { code?: number; message?: string; status?: string };
+}
+
+/** Virtual try-on with Gemini (gemini-2.5-flash-image) via a direct REST call. Returns a data URL. */
+async function runGemini(
+  person: Blob,
+  garment: Blob,
+  description: string,
+  timeoutMs: number
+): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY is not set on the server.');
+  }
+
+  const prompt = [
+    'You are a virtual try-on engine.',
+    'Image 1 is a photo of a person. Image 2 is a garment on its own.',
+    'Edit Image 1 so the same person is wearing the garment from Image 2.',
+    'Keep the person\'s face, hair, skin tone, body shape, pose, hands and the background exactly the same.',
+    'Match the garment\'s exact colour, pattern, fabric and design, and fit it naturally to the body with realistic folds and shadows.',
+    'Replace only the matching clothing item; leave everything else untouched.',
+    description ? `Garment details and fit notes: ${description}.` : '',
+    'Return only the edited photo.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(GEMINI_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType: person.type || 'image/jpeg', data: await blobToBase64(person) } },
+              { inlineData: { mimeType: garment.type || 'image/jpeg', data: await blobToBase64(garment) } },
+            ],
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const raw = await response.text();
+  let json: GeminiResponse | null = null;
+  try {
+    json = JSON.parse(raw) as GeminiResponse;
+  } catch {
+    json = null;
+  }
+
+  if (!response.ok) {
+    const detail = json?.error?.message || raw.slice(0, 200) || 'no details';
+    throw new Error(`HTTP ${response.status}: ${detail}`);
+  }
+
+  if (json?.promptFeedback?.blockReason) {
+    throw new Error(`the request was blocked (${json.promptFeedback.blockReason}).`);
+  }
+
+  const parts = json?.candidates?.[0]?.content?.parts ?? [];
+  for (const part of parts) {
+    const inline = part.inlineData ?? part.inline_data;
+    const data = inline?.data;
+    if (!data) continue;
+    const mime =
+      (part.inlineData?.mimeType ?? part.inline_data?.mime_type) || 'image/png';
+    // base64 length -> approximate raw byte size
+    if ((data.length * 3) / 4 > MAX_GEMINI_RESULT_BYTES) {
+      throw new Error('the generated image is too large to return. Try a smaller photo.');
+    }
+    return `data:${mime};base64,${data}`;
+  }
+
+  const text = parts.map((p) => p.text).filter(Boolean).join(' ').slice(0, 200);
+  const reason = json?.candidates?.[0]?.finishReason;
+  throw new Error(text || (reason ? `no image returned (${reason}).` : 'no image returned.'));
 }
 
 async function tryInline(url: string): Promise<string | null> {
@@ -212,41 +336,76 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       typeof body.garmentDescription === 'string' ? body.garmentDescription.slice(0, 500) : '';
 
     const requested: RequestedEngine =
-      body.engine === 'kolors' || body.engine === 'idm-vton' ? body.engine : 'auto';
+      body.engine === 'kolors' || body.engine === 'idm-vton' || body.engine === 'gemini'
+        ? body.engine
+        : 'auto';
 
-    // Preferred engine first, the other one as automatic backup. Default order: Kolors, then IDM-VTON.
+    // Order: the chosen engine first, then the other Hugging Face Space, and Gemini as the
+    // final automatic fallback. If Gemini was chosen it goes first and the Spaces back it up.
     const order: EngineId[] =
-      requested === 'idm-vton' ? ['idm-vton', 'kolors'] : ['kolors', 'idm-vton'];
+      requested === 'gemini'
+        ? ['gemini', 'kolors', 'idm-vton']
+        : requested === 'idm-vton'
+          ? ['idm-vton', 'kolors', 'gemini']
+          : ['kolors', 'idm-vton', 'gemini'];
+
+    const geminiConfigured = Boolean(
+      process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    );
 
     const startedAt = Date.now();
     const attempts: string[] = [];
 
     for (let i = 0; i < order.length; i++) {
       const engine = order[i];
+      const label = ENGINE_LABELS[engine];
+
+      // Gemini as a silent fallback is skipped when no key is configured; only report it
+      // as a failure when the user explicitly picked it.
+      if (engine === 'gemini' && !geminiConfigured) {
+        if (requested === 'gemini') attempts.push('Gemini: GEMINI_API_KEY is not set on the server.');
+        continue;
+      }
+
       const remaining = TOTAL_BUDGET_MS - (Date.now() - startedAt);
       if (remaining < MIN_ATTEMPT_MS) break;
 
-      const hasFallback = i < order.length - 1;
-      const budget = hasFallback ? Math.min(remaining, FIRST_ENGINE_CAP_MS) : remaining;
+      // Reserve time for the engines still to come.
+      const later = order.slice(i + 1).filter((e) => e !== 'gemini' || geminiConfigured);
+      const reserve = later.reduce(
+        (sum, e) => sum + (e === 'gemini' ? RESERVE_GEMINI_MS : RESERVE_HF_MS),
+        0
+      );
+      let budget = later.length > 0 ? Math.max(MIN_ATTEMPT_MS, remaining - reserve) : remaining;
+      if (i === 0 && later.length > 0) budget = Math.min(budget, FIRST_ENGINE_CAP_MS);
+      budget = Math.min(budget, remaining);
 
       try {
-        const imageUrl = await withTimeout(
-          runEngine(engine, person, garment, description),
-          budget,
-          ENGINES[engine].label
-        );
-        const imageDataUrl = await tryInline(imageUrl);
+        let imageUrl: string | null = null;
+        let imageDataUrl: string | null = null;
+
+        if (engine === 'gemini') {
+          imageDataUrl = await runGemini(person, garment, description, budget);
+        } else {
+          imageUrl = await withTimeout(
+            runHfEngine(engine, person, garment, description),
+            budget,
+            label
+          );
+          imageDataUrl = await tryInline(imageUrl);
+        }
+
         sendJson(res, 200, {
           ok: true,
-          engine: engine,
-          engineLabel: ENGINES[engine].label,
+          engine,
+          engineLabel: label,
           imageUrl,
           imageDataUrl,
           attempts,
         });
         return;
       } catch (err) {
-        const message = `${ENGINES[engine].label}: ${errorMessage(err)}`;
+        const message = `${label}: ${errorMessage(err)}`;
         console.warn('[api/tryon] engine failed:', message);
         attempts.push(message);
       }
