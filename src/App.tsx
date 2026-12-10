@@ -112,10 +112,10 @@ export default function App() {
 
   const navItems: { id: NavigationTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'upload', label: '1. Upload Garment', icon: Upload },
-    { id: 'measurements', label: '2. Body Measurements', icon: Ruler },
+    { id: 'measurements', label: '2. Fit & Style Profile', icon: Ruler },
     { id: 'wardrobe', label: '3. My Wardrobe / History', icon: Tag },
     { id: 'customization', label: '4. Colors & Customization', icon: Palette },
-    { id: 'mirror', label: '5. Activate Mirror', icon: Sparkles },
+    { id: 'mirror', label: '5. Snapshot Try-On', icon: Sparkles },
   ];
 
   return (
@@ -274,6 +274,7 @@ export default function App() {
             onSelectGarment={handleSelectGarment}
             onHistoryLogged={handleHistoryLogged}
             onExitToDashboard={() => setActiveTab('wardrobe')}
+            onEditFitProfile={() => setActiveTab('measurements')}
           />
         )}
       </main>

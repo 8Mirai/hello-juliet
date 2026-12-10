@@ -25,8 +25,8 @@ const STEPS: {
   {
     step: '02',
     tab: 'measurements',
-    title: 'Body Measurements',
-    desc: 'Enter tailoring dimensions (cm or inches) to calculate fit scores and adjust the virtual twin.',
+    title: 'Fit & Style Profile',
+    desc: 'Select your preferred size, fit drape, body proportions, and styling notes.',
     icon: Ruler,
   },
   {
@@ -46,8 +46,8 @@ const STEPS: {
   {
     step: '05',
     tab: 'mirror',
-    title: 'Activate Smart Mirror',
-    desc: 'Open the virtual mirror with live camera feed or photorealistic 3D virtual twin.',
+    title: 'Snapshot Try-On',
+    desc: 'Upload a photo of yourself and preview selected wardrobe outfits with AI photo try-on.',
     icon: Sparkles,
   },
 ];

@@ -406,7 +406,7 @@ export const WardrobeTab: React.FC<WardrobeTabProps> = ({
               </div>
               <h3 className="text-base font-semibold text-stone-800">No try-on sessions logged yet</h3>
               <p className="text-xs text-stone-500 max-w-sm mx-auto">
-                Open any garment in <strong>Activate Mirror</strong> and capture a session snapshot or start a fitting demonstration to record history here.
+                Open any garment in <strong>Snapshot Try-On</strong> and generate a photo try-on to record history here.
               </p>
             </div>
           ) : (

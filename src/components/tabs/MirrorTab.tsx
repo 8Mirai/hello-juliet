@@ -1,34 +1,57 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { BodyMeasurements, GarmentItem, HistoryEntry } from '../../types';
-import { StorageService } from '../../services/storage';
-import { MirrorCalibration, SmartMirror3D } from '../3d/SmartMirror3D';
-import { estimateFit } from '../../utils/measurements';
+import { GarmentViewer3D } from '../3d/GarmentViewer3D';
+import { renderTintedGarmentToCanvas } from '../../utils/garmentImageTint';
 import {
-  Sparkles,
-  Camera,
-  Maximize2,
-  Minimize2,
-  Play,
-  Square,
-  Layers,
-  Info,
-  CheckCircle2,
-  AlertCircle,
   ArrowLeft,
+  Check,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Shirt,
   SlidersHorizontal,
-  RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 
-import { TrackingStatus } from '../../services/poseDetection';
-
-// Props
 interface MirrorTabProps {
   garments: GarmentItem[];
   activeGarment: GarmentItem | null;
   measurements: BodyMeasurements;
   onSelectGarment: (garment: GarmentItem) => void;
-  onHistoryLogged: (entry: HistoryEntry) => void;
+  onHistoryLogged?: (entry: HistoryEntry) => void;
   onExitToDashboard: () => void;
+  onEditFitProfile?: () => void;
+}
+
+type TryOnSpaceId = 'idm-vton' | 'kolors';
+
+interface TryOnSpaceOption {
+  id: TryOnSpaceId;
+  label: string;
+  subtitle: string;
+  url: string;
+}
+
+const TRY_ON_SPACES: TryOnSpaceOption[] = [
+  {
+    id: 'idm-vton',
+    label: 'IDM-VTON',
+    subtitle: 'yisol-idm-vton.hf.space',
+    url: 'https://yisol-idm-vton.hf.space',
+  },
+  {
+    id: 'kolors',
+    label: 'Kolors Virtual Try-On',
+    subtitle: 'kwai-kolors-kolors-virtual-try-on.hf.space',
+    url: 'https://kwai-kolors-kolors-virtual-try-on.hf.space',
+  },
+];
+
+function slugifyFilename(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
 }
 
 export const MirrorTab: React.FC<MirrorTabProps> = ({
@@ -36,202 +59,170 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
   activeGarment,
   measurements,
   onSelectGarment,
-  onHistoryLogged,
   onExitToDashboard,
+  onEditFitProfile,
 }) => {
   const selected = activeGarment || (garments.length > 0 ? garments[0] : null);
 
-  // Mirror Operating State
-  const [isMirrorActive, setIsMirrorActive] = useState<boolean>(true);
-  const [mirrorMode, setMirrorMode] = useState<'virtual_studio' | 'camera_live'>('virtual_studio');
-  const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [isCameraStarting, setIsCameraStarting] = useState<boolean>(false);
-  const [trackingStatus, setTrackingStatus] = useState<TrackingStatus>('camera_off');
-  const [trackingConfidence, setTrackingConfidence] = useState<number>(0);
+  const activeSize = measurements.preferredSize || 'M';
+  const activeFitDrape = measurements.fitDrape || 'Regular';
+  const activeProportion = measurements.bodyProportion || 'Average';
+  const activeStylingNotes = (measurements.stylingNotes || '').trim();
 
-  // Visual Controls
-  const [viewAngle, setViewAngle] = useState<'front' | 'three_quarter' | 'side' | 'full'>('front');
-  const [showFitLandmarks, setShowFitLandmarks] = useState<boolean>(true);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const mirrorWrapperRef = useRef<HTMLDivElement>(null);
+  // Garment preview image (tinted to selected colorway for showcase images)
+  const [garmentPreviewUrl, setGarmentPreviewUrl] = useState<string | null>(null);
+  const [isPreparingGarment, setIsPreparingGarment] = useState<boolean>(false);
+  const [downloadSuccess, setDownloadSuccess] = useState<boolean>(false);
+  const viewer3DContainerRef = useRef<HTMLDivElement>(null);
 
-  // Live Fit Calibration (Presentation Safety Net)
-  const [calibration, setCalibration] = useState<MirrorCalibration>({
-    verticalOffset: 0,
-    scaleMultiplier: 1,
-    flipOrientation180: false,
-  });
+  // Embedded Hugging Face Space switcher
+  const [activeSpaceId, setActiveSpaceId] = useState<TryOnSpaceId>('idm-vton');
+  const [iframeReloadKey, setIframeReloadKey] = useState<number>(0);
 
-  const handleResetCalibration = () => {
-    setCalibration({
-      verticalOffset: 0,
-      scaleMultiplier: 1,
-      flipOrientation180: false,
-    });
-  };
+  const activeSpace =
+    TRY_ON_SPACES.find((space) => space.id === activeSpaceId) || TRY_ON_SPACES[0];
 
-  // Try-on Session Log Feedback
-  const [snapshotSuccessToast, setSnapshotSuccessToast] = useState<string | null>(null);
-
-  // Digital Mirror Clock
-  const [clockTime, setClockTime] = useState<string>('');
+  // Keep Anywear JSON-LD Product metadata synced with active garment for the floating Anywear popup
   useEffect(() => {
-    const updateTime = () => {
-      const now = new Date();
-      setClockTime(
-        now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      );
-    };
-    updateTime();
-    const interval = setInterval(updateTime, 1000);
-    return () => clearInterval(interval);
-  }, []);
+    const scriptId = 'mirrora-anywear-product-ldjson';
+    let ldScript = document.getElementById(scriptId) as HTMLScriptElement | null;
 
-  // Fit estimation calculation
-  const fitAnalysis = selected
-    ? estimateFit(measurements, selected.category, selected.size)
-    : null;
-
-  const webcamStreamRef = useRef<MediaStream | null>(null);
-
-  // Cleanup webcam stream when mode changes or unmounts
-  const stopWebcamStream = () => {
-    const activeStream = webcamStreamRef.current;
-    if (activeStream) {
-      activeStream.getTracks().forEach((track) => track.stop());
-      webcamStreamRef.current = null;
-      setWebcamStream(null);
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      stopWebcamStream();
-    };
-  }, []);
-
-  // Activate Camera with explicit permission handling
-  const handleStartCamera = async () => {
-    setIsCameraStarting(true);
-    setCameraError(null);
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Webcam access is not supported by your browser.');
-      setIsCameraStarting(false);
+    if (!selected) {
+      ldScript?.remove();
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-        audio: false,
-      });
-      webcamStreamRef.current = stream;
-      setWebcamStream(stream);
-      setMirrorMode('camera_live');
-      setIsCameraStarting(false);
-    } catch (err: any) {
-      console.warn('Camera permission denied or failed:', err);
-      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        setCameraError('Camera permission was denied. You can continue with the Virtual Studio Twin mode without camera access.');
-      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        setCameraError('No video camera device was detected on your computer.');
-      } else {
-        setCameraError('Could not start video stream. Check browser camera permissions.');
-      }
-      setMirrorMode('virtual_studio');
-      setIsCameraStarting(false);
+    if (!ldScript) {
+      ldScript = document.createElement('script');
+      ldScript.id = scriptId;
+      ldScript.type = 'application/ld+json';
+      document.head.appendChild(ldScript);
     }
-  };
 
-  const handleStopMirror = () => {
-    setIsMirrorActive(false);
-    stopWebcamStream();
-  };
+    const absoluteImageUrl = selected.imageUrl
+      ? new URL(selected.imageUrl, window.location.origin).href
+      : undefined;
 
-  const handleStartMirror = () => {
-    setIsMirrorActive(true);
-  };
+    ldScript.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: selected.name,
+      brand: {
+        '@type': 'Brand',
+        name: selected.brand,
+      },
+      category: selected.category,
+      color: selected.currentColor.name,
+      ...(absoluteImageUrl ? { image: [absoluteImageUrl] } : {}),
+    });
 
-  // Fullscreen toggle
-  const handleToggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      mirrorWrapperRef.current?.requestFullscreen?.().catch((err) => {
-        console.warn('Fullscreen error:', err);
-      });
-      setIsFullscreen(true);
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-      setIsFullscreen(false);
-    }
-  };
-
-  useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+    return () => {
+      document.getElementById(scriptId)?.remove();
     };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  }, [selected]);
 
-  // Snapshot Capture -> Logs History Entry
-  const handleSnapshotCaptured = (dataUrl: string) => {
+  // Render tinted showcase garment preview whenever selected garment or colorway changes
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!selected?.imageUrl) {
+      setGarmentPreviewUrl(null);
+      setIsPreparingGarment(false);
+      return;
+    }
+
+    setIsPreparingGarment(true);
+    renderTintedGarmentToCanvas(
+      selected.imageUrl,
+      selected.currentColor,
+      selected.originalColor.hex
+    )
+      .then(({ canvas }) => {
+        if (cancelled) return;
+        setGarmentPreviewUrl(canvas.toDataURL('image/png'));
+        setIsPreparingGarment(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setGarmentPreviewUrl(selected.imageUrl || null);
+        setIsPreparingGarment(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selected?.id,
+    selected?.imageUrl,
+    selected?.currentColor.hex,
+    selected?.currentColor.finish,
+    selected?.originalColor.hex,
+  ]);
+
+  const handleDownloadGarmentImage = async () => {
     if (!selected) return;
 
-    const newHistoryEntry: HistoryEntry = {
-      id: `history-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      garmentId: selected.id,
-      garmentName: selected.name,
-      garmentCategory: selected.category,
-      brand: selected.brand,
-      color: selected.currentColor,
-      mirrorMode,
-      fitAnalysisSummary: fitAnalysis
-        ? `${fitAnalysis.verdict} (${fitAnalysis.fitScore}% match). ${fitAnalysis.notes[0] || ''}`
-        : 'Virtual studio preview recorded.',
-      garmentModelType: selected.modelType,
-      imageUrl: selected.imageUrl,
-      userMeasurementsSnapshot: {
-        height: measurements.height,
-        chest: measurements.chest,
-        waist: measurements.waist,
-        hips: measurements.hips,
-        unit: measurements.unit,
-      },
-      snapshotThumbnail: dataUrl,
-    };
+    let downloadHref: string | null = null;
 
-    StorageService.addHistoryEntry(newHistoryEntry);
-    onHistoryLogged(newHistoryEntry);
-    setSnapshotSuccessToast(`Snapshot captured! Logged to My Wardrobe / History.`);
-    setTimeout(() => setSnapshotSuccessToast(null), 4000);
-  };
+    if (selected.imageUrl) {
+      if (garmentPreviewUrl) {
+        downloadHref = garmentPreviewUrl;
+      } else {
+        try {
+          const { canvas } = await renderTintedGarmentToCanvas(
+            selected.imageUrl,
+            selected.currentColor,
+            selected.originalColor.hex
+          );
+          downloadHref = canvas.toDataURL('image/png');
+        } catch {
+          downloadHref = selected.imageUrl;
+        }
+      }
+    } else {
+      const canvas = viewer3DContainerRef.current?.querySelector('canvas');
+      if (canvas) {
+        downloadHref = canvas.toDataURL('image/png');
+      }
+    }
 
-  const triggerSnapshot = () => {
-    window.dispatchEvent(new CustomEvent('mirrora:capture-snapshot'));
+    if (!downloadHref) return;
+
+    const baseName = slugifyFilename(
+      `${selected.name}-${selected.currentColor.name}`
+    ) || 'mirrora-garment';
+    const link = document.createElement('a');
+    link.href = downloadHref;
+    link.download = `${baseName}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    setDownloadSuccess(true);
+    window.setTimeout(() => setDownloadSuccess(false), 2200);
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6 pb-12">
+    <div className="max-w-7xl mx-auto space-y-5 pb-12">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-2 text-xs text-stone-500">
-            <span className="font-semibold text-stone-700 uppercase tracking-wider">Section 05</span>
+            <span className="font-semibold text-stone-700 uppercase tracking-wider">
+              Section 05
+            </span>
             <span aria-hidden="true">·</span>
-            <span>Optical Virtual Interface</span>
+            <span>Virtual Try-On Workspace</span>
           </div>
           <h2 className="text-3xl font-serif-luxury font-medium text-stone-900 tracking-tight">
-            MIRRORA Smart Virtual Mirror
+            Snapshot Try-On
           </h2>
-          <p className="text-stone-600 text-sm mt-1 max-w-xl">
-            Preview the selected garment in Virtual Studio mode or aligned automatically to your pose in live webcam view.
+          <p className="text-stone-600 text-sm mt-1 max-w-2xl">
+            Download your selected wardrobe garment below, review your Fit &amp; Style Profile notes, and upload them directly into the embedded try-on studio.
           </p>
         </div>
 
-        {/* Garment Selector & Back to Wardrobe */}
+        {/* Garment Switcher & Back to Wardrobe */}
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
           <button
             type="button"
@@ -252,9 +243,6 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
                 <span className="text-xs font-semibold text-stone-800 line-clamp-1 max-w-[160px]">
                   {selected.name}
                 </span>
-                <span className="text-[11px] font-mono text-stone-500 tabular-nums">
-                  {selected.size}
-                </span>
               </div>
 
               <select
@@ -264,7 +252,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
                   if (found) onSelectGarment(found);
                 }}
                 className="text-xs py-1 px-2 rounded-xl bg-stone-100 border-none font-medium text-stone-700 cursor-pointer focus:outline-none"
-                aria-label="Switch active mirror garment"
+                aria-label="Switch active wardrobe garment"
               >
                 {garments.map((g) => (
                   <option key={g.id} value={g.id}>
@@ -277,478 +265,227 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         </div>
       </div>
 
-      {/* Snapshot Confirmation Toast */}
-      {snapshotSuccessToast && (
-        <div className="p-3.5 rounded-xl bg-emerald-900 text-emerald-100 border border-emerald-700 flex items-center justify-between shadow-lg animate-in fade-in duration-200 text-xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="font-medium">{snapshotSuccessToast}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSnapshotSuccessToast(null)}
-            className="text-emerald-300 hover:text-white"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Camera Error Notice if any */}
-      {cameraError && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2.5">
-          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-semibold">{cameraError}</p>
-            <p className="text-[11px] text-amber-700">
-              The Virtual Studio Twin mode is fully interactive with proportional body adjustments and 360° controls.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Main Smart Mirror Surface & Live Calibration Sidebar */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-        <div
-          ref={mirrorWrapperRef}
-          className="xl:col-span-9 relative w-full rounded-3xl overflow-hidden border-8 border-stone-900 bg-stone-950 shadow-2xl flex flex-col justify-between"
-          style={{ minHeight: isFullscreen ? '100vh' : '620px' }}
-        >
-          {isMirrorActive ? (
-            <>
-              {/* Mirror 3D Canvas / Video Content */}
-              <div className="absolute inset-0">
-                <SmartMirror3D
-                  garment={selected}
-                  activeColor={
-                    selected?.currentColor || {
-                      name: 'Midnight Navy',
-                      hex: '#1C2541',
-                      finish: 'matte',
-                    }
-                  }
-                  measurements={measurements}
-                  mode={mirrorMode}
-                  webcamStream={webcamStream}
-                  showFitLandmarks={showFitLandmarks}
-                  viewAngle={viewAngle}
-                  calibration={calibration}
-                  onSnapshotCaptured={handleSnapshotCaptured}
-                  onTrackingStatusChange={(status, conf) => {
-                    setTrackingStatus(status);
-                    if (conf !== undefined) setTrackingConfidence(conf);
-                  }}
-                />
-              </div>
-
-            {/* Smart Mirror Ambient HUD Header */}
-            <div className="relative z-20 p-6 flex flex-wrap items-center justify-between gap-4 pointer-events-none">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`w-3 h-3 rounded-full ${
-                    mirrorMode === 'camera_live'
-                      ? trackingStatus === 'body_detected'
-                        ? 'bg-emerald-400 shadow-[0_0_10px_#34D399]'
-                        : trackingStatus === 'tracking_lost'
-                        ? 'bg-red-400'
-                        : 'bg-amber-400'
-                      : 'bg-emerald-400 shadow-[0_0_10px_#34D399]'
-                  }`}
-                />
-                <div>
-                  <h3 className="text-sm font-semibold text-white tracking-widest uppercase font-mono">
-                    MIRRORA REFLECTION ENGINE
-                  </h3>
-                  <p className="text-[10px] text-stone-400 font-mono">
-                    {clockTime} •{' '}
-                    {mirrorMode === 'camera_live'
-                      ? trackingStatus === 'initializing_ai'
-                        ? 'Loading MediaPipe AI...'
-                        : trackingStatus === 'body_detected'
-                        ? `Body Detected (${trackingConfidence}%)`
-                        : trackingStatus === 'tracking_lost'
-                        ? 'Tracking Lost'
-                        : 'Looking for Body...'
-                      : 'Virtual Studio Twin Active'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Mode indicator & Sizing score pill */}
-              <div className="flex items-center gap-2 pointer-events-auto">
-                {fitAnalysis && (
-                  <div className="px-3 py-1.5 rounded-full bg-stone-900/85 border border-stone-700 text-stone-200 text-xs font-mono flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-indigo-400" />
-                    <span>Fit Index: {fitAnalysis.fitScore}%</span>
-                    <span className="text-[10px] text-stone-400 font-sans">
-                      ({fitAnalysis.verdict})
-                    </span>
+      {/* Compact Top Reference Bar: Selected Wardrobe Garment + Active Fit & Style Profile */}
+      <section className="rounded-2xl bg-white border border-stone-200 shadow-xs p-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+          {/* Selected Garment Summary + One-Click Download */}
+          <div className="lg:col-span-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 lg:pr-5 lg:border-r lg:border-stone-200">
+            {selected ? (
+              <>
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-16 h-16 rounded-xl bg-stone-100 border border-stone-200 flex items-center justify-center shrink-0 overflow-hidden p-1.5">
+                    {selected.imageUrl ? (
+                      <img
+                        src={garmentPreviewUrl || selected.imageUrl}
+                        alt={`${selected.name} in ${selected.currentColor.name}`}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    ) : (
+                      <div
+                        ref={viewer3DContainerRef}
+                        className="w-14 h-14 overflow-hidden rounded-lg"
+                      >
+                        <GarmentViewer3D
+                          garment={selected}
+                          height="56px"
+                          showControls={false}
+                        />
+                      </div>
+                    )}
                   </div>
-                )}
+
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+                      Selected from My Wardrobe
+                    </p>
+                    <h3 className="text-sm font-semibold text-stone-900 truncate">
+                      {selected.name}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-stone-700">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-stone-300"
+                          style={{ backgroundColor: selected.currentColor.hex }}
+                        />
+                        {selected.currentColor.name}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{selected.brand}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="capitalize">{selected.category}</span>
+                    </div>
+                  </div>
+                </div>
 
                 <button
                   type="button"
-                  onClick={handleToggleFullscreen}
-                  className="p-2 rounded-full bg-stone-900/80 hover:bg-stone-800 text-stone-300 hover:text-white border border-stone-700 backdrop-blur-md transition-colors"
-                  title="Toggle Fullscreen Mirror"
-                  aria-label="Toggle Fullscreen"
+                  onClick={handleDownloadGarmentImage}
+                  disabled={isPreparingGarment}
+                  className={`shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-2 whitespace-nowrap ${
+                    downloadSuccess
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-stone-900 hover:bg-stone-800 text-white shadow-xs'
+                  } disabled:opacity-60`}
                 >
-                  {isFullscreen ? (
-                    <Minimize2 className="w-4 h-4" />
+                  {downloadSuccess ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Downloaded</span>
+                    </>
                   ) : (
-                    <Maximize2 className="w-4 h-4" />
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Garment Image</span>
+                    </>
                   )}
                 </button>
-              </div>
-            </div>
-
-            {/* Smart Mirror Bottom Control Dock (Zero Viewport Occlusion) */}
-            <div className="relative z-20 p-6 flex flex-col sm:flex-row items-center justify-between gap-4 bg-gradient-to-t from-black/85 via-black/40 to-transparent">
-              {/* Left: Mode Switcher (Virtual Studio vs Live Camera) */}
-              <div className="flex items-center gap-2 bg-stone-900/90 backdrop-blur-md p-1.5 rounded-2xl border border-stone-800 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopWebcamStream();
-                    setMirrorMode('virtual_studio');
-                  }}
-                  className={`px-3 py-1.5 rounded-xl transition-all font-medium flex items-center gap-1.5 ${
-                    mirrorMode === 'virtual_studio'
-                      ? 'bg-stone-800 text-white shadow-xs font-semibold'
-                      : 'text-stone-400 hover:text-stone-200'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Virtual Studio Twin</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (mirrorMode !== 'camera_live') {
-                      handleStartCamera();
-                    }
-                  }}
-                  disabled={isCameraStarting}
-                  className={`px-3 py-1.5 rounded-xl transition-all font-medium flex items-center gap-1.5 ${
-                    mirrorMode === 'camera_live'
-                      ? 'bg-indigo-600 text-white shadow-xs font-semibold'
-                      : 'text-stone-400 hover:text-stone-200'
-                  }`}
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>{isCameraStarting ? 'Connecting...' : 'Camera Live'}</span>
-                </button>
-              </div>
-
-              {/* Center: Angle presets */}
-              {mirrorMode === 'virtual_studio' && (
-                <div className="flex items-center gap-1 bg-stone-900/80 backdrop-blur-md p-1 rounded-2xl border border-stone-800 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setViewAngle('front')}
-                    className={`px-2.5 py-1 rounded-xl transition-all ${
-                      viewAngle === 'front'
-                        ? 'bg-stone-800 text-white font-semibold'
-                        : 'text-stone-400 hover:text-stone-200'
-                    }`}
-                  >
-                    Front
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewAngle('three_quarter')}
-                    className={`px-2.5 py-1 rounded-xl transition-all ${
-                      viewAngle === 'three_quarter'
-                        ? 'bg-stone-800 text-white font-semibold'
-                        : 'text-stone-400 hover:text-stone-200'
-                    }`}
-                  >
-                    45° Angle
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewAngle('side')}
-                    className={`px-2.5 py-1 rounded-xl transition-all ${
-                      viewAngle === 'side'
-                        ? 'bg-stone-800 text-white font-semibold'
-                        : 'text-stone-400 hover:text-stone-200'
-                    }`}
-                  >
-                    Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewAngle('full')}
-                    className={`px-2.5 py-1 rounded-xl transition-all ${
-                      viewAngle === 'full'
-                        ? 'bg-stone-800 text-white font-semibold'
-                        : 'text-stone-400 hover:text-stone-200'
-                    }`}
-                  >
-                    Full Body
-                  </button>
+              </>
+            ) : (
+              <div className="flex items-center justify-between gap-3 w-full">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl bg-stone-100 border border-dashed border-stone-300 flex items-center justify-center text-stone-400">
+                    <Shirt className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-stone-900">
+                      No garment selected
+                    </p>
+                    <p className="text-xs text-stone-500">
+                      Choose a piece from My Wardrobe to prepare it for try-on.
+                    </p>
+                  </div>
                 </div>
-              )}
-
-              {/* Right: Actions (Snapshot & Landmark toggle & Stop) */}
-              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowFitLandmarks(!showFitLandmarks)}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium backdrop-blur-md transition-colors flex items-center gap-1.5 ${
-                    showFitLandmarks
-                      ? 'bg-indigo-950/80 border-indigo-700 text-indigo-300'
-                      : 'bg-stone-900/80 border-stone-800 text-stone-400 hover:text-stone-200'
-                  }`}
-                  title="Toggle Anthropometric Fit Coordinate Lines"
+                  onClick={onExitToDashboard}
+                  className="px-3 py-2 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 transition-colors shrink-0"
                 >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>{showFitLandmarks ? 'Fit Guides On' : 'Guides Off'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={triggerSnapshot}
-                  className="px-3.5 py-1.5 rounded-xl bg-white text-stone-900 hover:bg-stone-100 text-xs font-semibold shadow-md transition-all flex items-center gap-1.5"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>Snapshot Try-On</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleStopMirror}
-                  className="p-2 rounded-xl bg-red-950/80 hover:bg-red-900 text-red-300 border border-red-800 text-xs transition-colors"
-                  title="Pause / Standby Mirror"
-                  aria-label="Pause Mirror"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
+                  Open Wardrobe
                 </button>
               </div>
+            )}
+          </div>
+
+          {/* Active Fit & Style Profile Summary from Tab 2 */}
+          <div className="lg:col-span-6 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-700">
+                  Active Fit &amp; Style Profile
+                </span>
+              </div>
+              {onEditFitProfile && (
+                <button
+                  type="button"
+                  onClick={onEditFitProfile}
+                  className="text-xs font-medium text-indigo-700 hover:text-indigo-900 transition-colors"
+                >
+                  Edit in Tab 2 →
+                </button>
+              )}
             </div>
-          </>
-        ) : (
-          /* Standby Mirror Screen */
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-stone-300 space-y-4">
-            <div className="w-16 h-16 rounded-2xl bg-stone-900 border border-stone-800 flex items-center justify-center text-stone-400 mb-2">
-              <Sparkles className="w-8 h-8" />
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="px-2.5 py-1 rounded-lg bg-stone-100 border border-stone-200 font-semibold text-stone-800">
+                Size {activeSize}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-stone-100 border border-stone-200 font-medium text-stone-800">
+                {activeFitDrape}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-stone-100 border border-stone-200 font-medium text-stone-800">
+                {activeProportion}
+              </span>
             </div>
-            <h3 className="text-xl font-serif-luxury text-stone-100">
-              Mirror Screen in Standby
-            </h3>
-            <p className="text-xs text-stone-400 max-w-md">
-              The virtual mirror is paused to conserve GPU and battery resources. Activate to resume 3D garment fitting preview.
-            </p>
+
+            <div className="px-3 py-2 rounded-xl bg-stone-50 border border-stone-200/80 text-xs text-stone-700">
+              <span className="font-semibold text-stone-500 uppercase tracking-wider text-[10px] mr-2">
+                Styling &amp; Fit Notes:
+              </span>
+              <span className="font-medium text-stone-800">
+                {activeStylingNotes || 'Standard wear (no custom notes selected in Tab 2)'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Embedded Try-On Studio Container */}
+      <section className="rounded-3xl bg-white border border-stone-200 shadow-xs overflow-hidden">
+        {/* Studio Toolbar with Model Switcher */}
+        <div className="px-4 py-3 border-b border-stone-200 bg-stone-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+            <div>
+              <span className="text-xs font-semibold text-stone-900">
+                Virtual Try-On Studio
+              </span>
+              <span className="hidden md:inline text-xs text-stone-500 ml-2">
+                ({activeSpace.subtitle})
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex items-center p-1 rounded-xl bg-stone-200/70 border border-stone-300/60"
+              role="group"
+              aria-label="Select virtual try-on engine"
+            >
+              {TRY_ON_SPACES.map((space) => {
+                const isActive = space.id === activeSpace.id;
+                return (
+                  <button
+                    key={space.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setActiveSpaceId(space.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'bg-stone-900 text-white shadow-xs font-semibold'
+                        : 'text-stone-700 hover:text-stone-900 hover:bg-white/60'
+                    }`}
+                  >
+                    {space.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
-              onClick={handleStartMirror}
-              className="px-6 py-2.5 rounded-xl bg-white text-stone-950 text-xs font-semibold hover:bg-stone-200 transition-all shadow-md flex items-center gap-2"
+              onClick={() => setIframeReloadKey((prev) => prev + 1)}
+              className="p-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-stone-600 hover:text-stone-900 transition-colors"
+              title="Reload embedded try-on studio"
+              aria-label="Reload embedded try-on studio"
             >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Resume Virtual Mirror</span>
+              <RefreshCw className="w-3.5 h-3.5" />
             </button>
+
+            <a
+              href={activeSpace.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-xs font-medium text-stone-700 transition-colors"
+            >
+              <span>Open Fullscreen</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </div>
-          )}
         </div>
 
-        {/* Live Calibration Sidebar (Presentation Safety Net) */}
-        <aside className="xl:col-span-3 rounded-2xl bg-white border border-stone-200 p-5 shadow-xs flex flex-col justify-between space-y-5">
-          <div className="space-y-5">
-            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-stone-700" />
-                <h3 className="text-sm font-semibold text-stone-900">
-                  Fit Calibration
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={handleResetCalibration}
-                className="text-[11px] font-medium text-stone-500 hover:text-stone-900 flex items-center gap-1 transition-colors"
-                title="Reset alignment sliders to defaults"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset</span>
-              </button>
-            </div>
-
-            {/* Slider 1: Vertical Offset */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label htmlFor="calVerticalOffset" className="font-medium text-stone-700">
-                  Vertical Offset
-                </label>
-                <span className="font-mono text-stone-900 font-semibold tabular-nums">
-                  {calibration.verticalOffset >= 0 ? '+' : ''}
-                  {calibration.verticalOffset.toFixed(2)} m
-                </span>
-              </div>
-              <input
-                id="calVerticalOffset"
-                type="range"
-                min={-0.6}
-                max={0.6}
-                step={0.02}
-                value={calibration.verticalOffset}
-                onChange={(e) =>
-                  setCalibration((prev) => ({
-                    ...prev,
-                    verticalOffset: parseFloat(e.target.value),
-                  }))
-                }
-                className="w-full accent-stone-900 cursor-pointer"
-              />
-              <div className="flex justify-between text-[10px] text-stone-400 font-mono">
-                <span>Lower (-0.60)</span>
-                <span>0.00</span>
-                <span>Higher (+0.60)</span>
-              </div>
-            </div>
-
-            {/* Slider 2: Scale Multiplier */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label htmlFor="calScaleMultiplier" className="font-medium text-stone-700">
-                  Scale Multiplier
-                </label>
-                <span className="font-mono text-stone-900 font-semibold tabular-nums">
-                  {calibration.scaleMultiplier.toFixed(2)}×
-                </span>
-              </div>
-              <input
-                id="calScaleMultiplier"
-                type="range"
-                min={0.5}
-                max={1.8}
-                step={0.05}
-                value={calibration.scaleMultiplier}
-                onChange={(e) =>
-                  setCalibration((prev) => ({
-                    ...prev,
-                    scaleMultiplier: parseFloat(e.target.value),
-                  }))
-                }
-                className="w-full accent-stone-900 cursor-pointer"
-              />
-              <div className="flex justify-between text-[10px] text-stone-400 font-mono">
-                <span>0.50×</span>
-                <span>1.00×</span>
-                <span>1.80×</span>
-              </div>
-            </div>
-
-            {/* Slider 3: Flip Orientation 180° */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label htmlFor="calFlipOrientation" className="font-medium text-stone-700">
-                  Flip Orientation 180°
-                </label>
-                <span className="font-mono text-stone-900 font-semibold tabular-nums">
-                  {calibration.flipOrientation180 ? '180°' : '0°'}
-                </span>
-              </div>
-              <input
-                id="calFlipOrientation"
-                type="range"
-                min={0}
-                max={180}
-                step={180}
-                value={calibration.flipOrientation180 ? 180 : 0}
-                onChange={(e) =>
-                  setCalibration((prev) => ({
-                    ...prev,
-                    flipOrientation180: parseInt(e.target.value, 10) === 180,
-                  }))
-                }
-                className="w-full accent-stone-900 cursor-pointer"
-              />
-              <div className="grid grid-cols-2 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCalibration((prev) => ({ ...prev, flipOrientation180: false }))
-                  }
-                  className={`py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                    !calibration.flipOrientation180
-                      ? 'bg-stone-900 text-white border-stone-900'
-                      : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
-                  }`}
-                >
-                  0° Upright
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCalibration((prev) => ({ ...prev, flipOrientation180: true }))
-                  }
-                  className={`py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                    calibration.flipOrientation180
-                      ? 'bg-stone-900 text-white border-stone-900'
-                      : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
-                  }`}
-                >
-                  180° Flipped
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-stone-100 space-y-2 text-[11px] text-stone-500 leading-relaxed">
-            <p className="font-medium text-stone-700">6-Landmark Body Articulation</p>
-            <p>
-              Locks the collar directly between shoulders (11 &amp; 12) with soft neck-cutout occlusion, warps torso perspective via hips (23 &amp; 24), bends sleeves independently with elbows (13 &amp; 14), and adapts edge lighting to your webcam feed.
-            </p>
-          </div>
-        </aside>
-      </div>
-
-      {/* Fit Insights & Prototype Engineering Notes */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-        {/* Proportional Fit Analysis (7 cols) */}
-        {selected && fitAnalysis && (
-          <div className="md:col-span-7 p-5 rounded-2xl bg-white border border-stone-200 shadow-xs space-y-3">
-            <div className="flex items-center justify-between border-b border-stone-100 pb-2.5">
-              <span className="text-xs font-semibold text-stone-900 uppercase tracking-wider">
-                Tailoring Proportions Analysis
-              </span>
-              <span className="text-xs font-mono font-semibold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
-                {fitAnalysis.verdict}
-              </span>
-            </div>
-
-            <div className="text-xs text-stone-600 space-y-2">
-              {fitAnalysis.notes.map((note, idx) => (
-                <div key={idx} className="flex items-start gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-stone-400 mt-1.5 shrink-0" />
-                  <p className="leading-relaxed">{note}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="pt-2 flex items-center justify-between text-[11px] text-stone-500 border-t border-stone-100">
-              <span>
-                Based on chest {measurements.chest}cm, waist {measurements.waist}cm
-              </span>
-              <span>Garment Size: {selected.size}</span>
-            </div>
-          </div>
-        )}
-
-        {/* Prototype Transparency & Disclaimer (5 cols) */}
-        <div className="md:col-span-5 p-5 rounded-2xl bg-stone-100/90 border border-stone-200 text-xs text-stone-600 space-y-2">
-          <div className="flex items-center gap-2 font-semibold text-stone-900">
-            <Info className="w-4 h-4 text-stone-600" />
-            <span>Prototype Reality &amp; Simulation Boundaries</span>
-          </div>
-          <p className="leading-relaxed text-[11px]">
-            <strong>What is real:</strong> Real showcase garment imagery and custom .glb rendering, luminance-preserving color tinting, 6-landmark MediaPipe mesh articulation, neck cutout occlusion, and webcam ambient lighting adaptation.
-          </p>
-          <p className="leading-relaxed text-[11px]">
-            <strong>What is simulated:</strong> Articulated mesh deformation onto live camera video is a real-time visual preview prototype rather than full cloth physics or tailoring-grade physical fitting.
-          </p>
+        {/* Clean Embedded Iframe */}
+        <div className="w-full bg-white">
+          <iframe
+            key={`${activeSpace.id}-${iframeReloadKey}`}
+            src={activeSpace.url}
+            title={`${activeSpace.label} Virtual Try-On`}
+            className="w-full h-[780px] border-0 block"
+            allow="camera; microphone; clipboard-read; clipboard-write; fullscreen"
+            loading="eager"
+          />
         </div>
-      </div>
+      </section>
     </div>
   );
 };

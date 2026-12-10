@@ -4,6 +4,12 @@ export type SizeLabel = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'XXL' | 'Custom';
 
 export type MeasurementUnit = 'cm' | 'in';
 
+export type FitPreference = 'Slim/Tailored' | 'Regular' | 'Relaxed/Boxy' | 'Oversized';
+
+export type BodyProportionPreset = 'Petite' | 'Average' | 'Athletic/Broad Shoulders' | 'Tall';
+
+export type ProfileSize = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'XXL';
+
 export interface BodyMeasurements {
   height: number; // in cm
   chest: number; // in cm
@@ -13,6 +19,10 @@ export interface BodyMeasurements {
   armLength: number; // in cm
   inseam: number; // in cm
   unit: MeasurementUnit;
+  preferredSize?: ProfileSize;
+  fitDrape?: FitPreference;
+  bodyProportion?: BodyProportionPreset;
+  stylingNotes?: string;
   updatedAt?: string;
 }
 

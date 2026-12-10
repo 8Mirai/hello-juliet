@@ -25,8 +25,17 @@ export interface ValidationResult {
   error?: string;
 }
 
+export type NumericMeasurementField =
+  | 'height'
+  | 'chest'
+  | 'waist'
+  | 'hips'
+  | 'shoulderWidth'
+  | 'armLength'
+  | 'inseam';
+
 // Sensible physical limits in CM for human clothing sizing
-export const MEASUREMENT_BOUNDS: Record<keyof Omit<BodyMeasurements, 'unit' | 'updatedAt'>, { min: number; max: number; label: string }> = {
+export const MEASUREMENT_BOUNDS: Record<NumericMeasurementField, { min: number; max: number; label: string }> = {
   height: { min: 100, max: 240, label: 'Height' },
   chest: { min: 50, max: 180, label: 'Chest' },
   waist: { min: 45, max: 170, label: 'Waist' },
@@ -37,7 +46,7 @@ export const MEASUREMENT_BOUNDS: Record<keyof Omit<BodyMeasurements, 'unit' | 'u
 };
 
 export function validateMeasurementValue(
-  field: keyof Omit<BodyMeasurements, 'unit' | 'updatedAt'>,
+  field: NumericMeasurementField,
   valueInInputUnit: number,
   unit: MeasurementUnit
 ): ValidationResult {

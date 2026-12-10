@@ -1,4 +1,11 @@
-import { BodyMeasurements, GarmentItem, HistoryEntry } from '../types';
+import {
+  BodyMeasurements,
+  BodyProportionPreset,
+  FitPreference,
+  GarmentItem,
+  HistoryEntry,
+  ProfileSize,
+} from '../types';
 
 const STORAGE_KEYS = {
   MEASUREMENTS: 'mirrora_body_measurements_v1',
@@ -16,6 +23,20 @@ const LEGACY_SAMPLE_IDS = new Set([
   'sample-dress-04',
 ]);
 
+const VALID_PROFILE_SIZES = new Set<ProfileSize>(['XS', 'S', 'M', 'L', 'XL', 'XXL']);
+const VALID_FIT_DRAPES = new Set<FitPreference>([
+  'Slim/Tailored',
+  'Regular',
+  'Relaxed/Boxy',
+  'Oversized',
+]);
+const VALID_BODY_PROPORTIONS = new Set<BodyProportionPreset>([
+  'Petite',
+  'Average',
+  'Athletic/Broad Shoulders',
+  'Tall',
+]);
+
 export const DEFAULT_MEASUREMENTS: BodyMeasurements = {
   height: 176,
   chest: 98,
@@ -25,6 +46,10 @@ export const DEFAULT_MEASUREMENTS: BodyMeasurements = {
   armLength: 63,
   inseam: 81,
   unit: 'cm',
+  preferredSize: 'M',
+  fitDrape: 'Regular',
+  bodyProportion: 'Average',
+  stylingNotes: '',
   updatedAt: new Date().toISOString(),
 };
 
@@ -252,6 +277,19 @@ export const StorageService = {
             armLength: Number(parsed.armLength) > 0 ? Number(parsed.armLength) : DEFAULT_MEASUREMENTS.armLength,
             inseam: Number(parsed.inseam) > 0 ? Number(parsed.inseam) : DEFAULT_MEASUREMENTS.inseam,
             unit: parsed.unit === 'in' ? 'in' : 'cm',
+            preferredSize: VALID_PROFILE_SIZES.has(parsed.preferredSize)
+              ? parsed.preferredSize
+              : DEFAULT_MEASUREMENTS.preferredSize,
+            fitDrape: VALID_FIT_DRAPES.has(parsed.fitDrape)
+              ? parsed.fitDrape
+              : DEFAULT_MEASUREMENTS.fitDrape,
+            bodyProportion: VALID_BODY_PROPORTIONS.has(parsed.bodyProportion)
+              ? parsed.bodyProportion
+              : DEFAULT_MEASUREMENTS.bodyProportion,
+            stylingNotes:
+              typeof parsed.stylingNotes === 'string'
+                ? parsed.stylingNotes.slice(0, 280)
+                : DEFAULT_MEASUREMENTS.stylingNotes,
             updatedAt: parsed.updatedAt || new Date().toISOString(),
           };
         }
