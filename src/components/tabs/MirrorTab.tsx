@@ -2,15 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import { BodyMeasurements, GarmentItem, HistoryEntry } from '../../types';
 import { GarmentViewer3D } from '../3d/GarmentViewer3D';
 import { renderTintedGarmentToCanvas } from '../../utils/garmentImageTint';
+import { Client, handle_file } from '@gradio/client';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   Download,
   ExternalLink,
+  Loader2,
   RefreshCw,
   Shirt,
   SlidersHorizontal,
   Sparkles,
+  Upload,
+  Wand2,
+  X,
 } from 'lucide-react';
 
 interface MirrorTabProps {
@@ -23,29 +29,136 @@ interface MirrorTabProps {
   onEditFitProfile?: () => void;
 }
 
-type TryOnSpaceId = 'idm-vton' | 'kolors';
+type TryOnSpaceId = 'kolors' | 'idm-vton' | 'weshop';
 
 interface TryOnSpaceOption {
   id: TryOnSpaceId;
   label: string;
   subtitle: string;
-  url: string;
+  url: string; // public Space page (used for the embedded studio / fullscreen link)
+  spaceId: string; // "owner/space" id used by @gradio/client
+  apiEnabled: boolean; // false = embedded studio only (no public zero-key API)
 }
 
 const TRY_ON_SPACES: TryOnSpaceOption[] = [
   {
-    id: 'idm-vton',
-    label: 'IDM-VTON',
-    subtitle: 'yisol-idm-vton.hf.space',
-    url: 'https://yisol-idm-vton.hf.space',
+    id: 'kolors',
+    label: 'Kolors',
+    subtitle: 'Kwai-Kolors/Kolors-Virtual-Try-On',
+    url: 'https://kwai-kolors-kolors-virtual-try-on.hf.space',
+    spaceId: 'Kwai-Kolors/Kolors-Virtual-Try-On',
+    apiEnabled: true,
   },
   {
-    id: 'kolors',
-    label: 'Kolors Virtual Try-On',
-    subtitle: 'kwai-kolors-kolors-virtual-try-on.hf.space',
-    url: 'https://kwai-kolors-kolors-virtual-try-on.hf.space',
+    id: 'idm-vton',
+    label: 'IDM-VTON',
+    subtitle: 'yisol/IDM-VTON',
+    url: 'https://yisol-idm-vton.hf.space',
+    spaceId: 'yisol/IDM-VTON',
+    apiEnabled: true,
+  },
+  {
+    id: 'weshop',
+    label: 'WeShop AI',
+    subtitle: 'WeShopAI/WeShopAI-Virtual-Try-On (embedded only)',
+    url: 'https://weshopai-weshopai-virtual-try-on.hf.space',
+    spaceId: 'WeShopAI/WeShopAI-Virtual-Try-On',
+    apiEnabled: false,
   },
 ];
+
+type TryOnStatus = 'idle' | 'running' | 'done' | 'error';
+
+/** Pulls a displayable URL out of whatever shape a Gradio image output has. */
+function extractImageUrl(output: unknown): string | null {
+  if (!output) return null;
+  if (typeof output === 'string') return output;
+  if (typeof output === 'object') {
+    const o = output as { url?: string; path?: string };
+    return o.url || o.path || null;
+  }
+  return null;
+}
+
+/** Downscale a user photo (max 1024px) so uploads to the free GPU Spaces stay fast. */
+async function fileToResizedBlob(file: File, maxSide = 1024): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas is not available in this browser.');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) =>
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Could not read your photo.'))),
+      'image/jpeg',
+      0.92
+    )
+  );
+}
+
+/** Calls one public Hugging Face Space through the Gradio client (no API key). */
+async function runSpaceTryOn(
+  space: TryOnSpaceOption,
+  personBlob: Blob,
+  garmentBlob: Blob,
+  garmentDescription: string
+): Promise<string> {
+  const client = await Client.connect(space.spaceId);
+
+  if (space.id === 'kolors') {
+    const result = await client.predict('/tryon', {
+      person_img: handle_file(personBlob),
+      garment_img: handle_file(garmentBlob),
+      seed: 0,
+      randomize_seed: true,
+    });
+    const data = (result as { data: unknown[] }).data;
+    const url = extractImageUrl(data?.[0]);
+    if (!url) {
+      throw new Error(
+        typeof data?.[2] === 'string' && data[2]
+          ? `Kolors: ${data[2]}`
+          : 'Kolors returned no image.'
+      );
+    }
+    return url;
+  }
+
+  if (space.id === 'idm-vton') {
+    const result = await client.predict('/tryon', {
+      dict: {
+        background: handle_file(personBlob),
+        layers: [],
+        composite: null,
+      },
+      garm_img: handle_file(garmentBlob),
+      garment_des: garmentDescription,
+      is_checked: true, // auto-masking
+      is_checked_crop: false,
+      denoise_steps: 30,
+      seed: 42,
+    });
+    const data = (result as { data: unknown[] }).data;
+    const url = extractImageUrl(data?.[0]);
+    if (!url) throw new Error('IDM-VTON returned no image.');
+    return url;
+  }
+
+  throw new Error(`${space.label} has no public API; use the embedded studio below.`);
+}
+
+function friendlyError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (/quota|zerogpu|gpu/i.test(msg)) {
+    return 'The free shared GPU is busy right now. Try another engine or wait a minute.';
+  }
+  return msg || 'The try-on service did not respond.';
+}
 
 function slugifyFilename(value: string): string {
   return value
@@ -75,9 +188,19 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
   const [downloadSuccess, setDownloadSuccess] = useState<boolean>(false);
   const viewer3DContainerRef = useRef<HTMLDivElement>(null);
 
-  // Embedded Hugging Face Space switcher
-  const [activeSpaceId, setActiveSpaceId] = useState<TryOnSpaceId>('idm-vton');
+  // Engine switcher + embedded studio (manual fallback)
+  const [activeSpaceId, setActiveSpaceId] = useState<TryOnSpaceId>('kolors');
   const [iframeReloadKey, setIframeReloadKey] = useState<number>(0);
+  const [showStudio, setShowStudio] = useState<boolean>(false);
+
+  // "Dress Me" state
+  const [personFile, setPersonFile] = useState<File | null>(null);
+  const [personPreviewUrl, setPersonPreviewUrl] = useState<string | null>(null);
+  const [tryOnStatus, setTryOnStatus] = useState<TryOnStatus>('idle');
+  const [tryOnMessage, setTryOnMessage] = useState<string>('');
+  const [resultUrl, setResultUrl] = useState<string | null>(null);
+  const [resultEngineLabel, setResultEngineLabel] = useState<string>('');
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
   const activeSpace =
     TRY_ON_SPACES.find((space) => space.id === activeSpaceId) || TRY_ON_SPACES[0];
@@ -202,6 +325,136 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
     window.setTimeout(() => setDownloadSuccess(false), 2200);
   };
 
+  const handlePhotoChosen = (file: File | undefined | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setTryOnStatus('error');
+      setTryOnMessage('Please choose an image file (JPG, PNG or WebP).');
+      return;
+    }
+    if (personPreviewUrl) URL.revokeObjectURL(personPreviewUrl);
+    setPersonFile(file);
+    setPersonPreviewUrl(URL.createObjectURL(file));
+    setResultUrl(null);
+    setTryOnStatus('idle');
+    setTryOnMessage('');
+  };
+
+  const clearPhoto = () => {
+    if (personPreviewUrl) URL.revokeObjectURL(personPreviewUrl);
+    setPersonFile(null);
+    setPersonPreviewUrl(null);
+    setResultUrl(null);
+    setTryOnStatus('idle');
+    setTryOnMessage('');
+    if (photoInputRef.current) photoInputRef.current.value = '';
+  };
+
+  /** Resolve the selected garment into an image Blob for the try-on engines. */
+  const getGarmentBlob = async (): Promise<Blob> => {
+    if (!selected) throw new Error('Select a garment from My Wardrobe first.');
+
+    let href: string | null = null;
+    if (selected.imageUrl) {
+      href = garmentPreviewUrl || selected.imageUrl;
+    } else {
+      const canvas = viewer3DContainerRef.current?.querySelector('canvas');
+      if (canvas) href = canvas.toDataURL('image/png');
+    }
+    if (!href) {
+      throw new Error(
+        'This garment has no flat image to send. Pick a wardrobe piece that has a showcase image.'
+      );
+    }
+    const res = await fetch(href);
+    if (!res.ok) throw new Error('Could not read the selected garment image.');
+    return res.blob();
+  };
+
+  const handleDressMe = async () => {
+    if (!selected) {
+      setTryOnStatus('error');
+      setTryOnMessage('Select a garment from My Wardrobe first.');
+      return;
+    }
+    if (!personFile) {
+      setTryOnStatus('error');
+      setTryOnMessage('Upload a full-body or upper-body photo of yourself first.');
+      return;
+    }
+
+    setTryOnStatus('running');
+    setResultUrl(null);
+
+    try {
+      const [personBlob, garmentBlob] = await Promise.all([
+        fileToResizedBlob(personFile),
+        getGarmentBlob(),
+      ]);
+
+      const description = [
+        `${selected.currentColor.name} ${selected.name}`,
+        `size ${activeSize}`,
+        `${activeFitDrape} fit`,
+        activeStylingNotes,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      // Selected engine first, then the other API-enabled engines as automatic backups.
+      const chosen = TRY_ON_SPACES.find((sp) => sp.id === activeSpaceId);
+      const order = [
+        ...(chosen && chosen.apiEnabled ? [chosen] : []),
+        ...TRY_ON_SPACES.filter((sp) => sp.apiEnabled && sp.id !== chosen?.id),
+      ];
+
+      if (order.length === 0) {
+        throw new Error('No API-enabled engines available.');
+      }
+
+      let lastError: unknown = null;
+      for (const space of order) {
+        try {
+          setTryOnMessage(`Dressing you with ${space.label}… this can take 20–60 seconds on the free GPU.`);
+          const url = await runSpaceTryOn(space, personBlob, garmentBlob, description);
+          setResultUrl(url);
+          setResultEngineLabel(space.label);
+          setActiveSpaceId(space.id);
+          setTryOnStatus('done');
+          setTryOnMessage('');
+          return;
+        } catch (err) {
+          lastError = err;
+          console.warn(`[Mirrora] ${space.label} try-on failed`, err);
+        }
+      }
+      throw lastError ?? new Error('All engines failed.');
+    } catch (err) {
+      setTryOnStatus('error');
+      setTryOnMessage(
+        `${friendlyError(err)} You can also use the embedded studio below.`
+      );
+    }
+  };
+
+  const handleDownloadResult = async () => {
+    if (!resultUrl) return;
+    const name = `${slugifyFilename(selected?.name || 'mirrora')}-tryon.png`;
+    try {
+      const blob = await (await fetch(resultUrl)).blob();
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(href);
+    } catch {
+      window.open(resultUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-5 pb-12">
       {/* Top Header */}
@@ -218,7 +471,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
             Snapshot Try-On
           </h2>
           <p className="text-stone-600 text-sm mt-1 max-w-2xl">
-            Download your selected wardrobe garment below, review your Fit &amp; Style Profile notes, and upload them directly into the embedded try-on studio.
+            Pick a garment from My Wardrobe, upload your photo, and press Dress Me. Powered by free public try-on models, with no API key or billing.
           </p>
         </div>
 
@@ -335,7 +588,7 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
                   ) : (
                     <>
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download Garment Image</span>
+                      <span>Download Selected Garment</span>
                     </>
                   )}
                 </button>
@@ -410,81 +663,233 @@ export const MirrorTab: React.FC<MirrorTabProps> = ({
         </div>
       </section>
 
-      {/* Embedded Try-On Studio Container */}
+      {/* Dress Me panel */}
       <section className="rounded-3xl bg-white border border-stone-200 shadow-xs overflow-hidden">
-        {/* Studio Toolbar with Model Switcher */}
         <div className="px-4 py-3 border-b border-stone-200 bg-stone-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
-            <div>
-              <span className="text-xs font-semibold text-stone-900">
-                Virtual Try-On Studio
-              </span>
-              <span className="hidden md:inline text-xs text-stone-500 ml-2">
-                ({activeSpace.subtitle})
-              </span>
-            </div>
+            <span className="text-xs font-semibold text-stone-900">Virtual Try-On</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex items-center p-1 rounded-xl bg-stone-200/70 border border-stone-300/60"
-              role="group"
-              aria-label="Select virtual try-on engine"
-            >
-              {TRY_ON_SPACES.map((space) => {
-                const isActive = space.id === activeSpace.id;
-                return (
-                  <button
-                    key={space.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => setActiveSpaceId(space.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap ${
-                      isActive
-                        ? 'bg-stone-900 text-white shadow-xs font-semibold'
-                        : 'text-stone-700 hover:text-stone-900 hover:bg-white/60'
-                    }`}
-                  >
-                    {space.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIframeReloadKey((prev) => prev + 1)}
-              className="p-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-stone-600 hover:text-stone-900 transition-colors"
-              title="Reload embedded try-on studio"
-              aria-label="Reload embedded try-on studio"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-
-            <a
-              href={activeSpace.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-xs font-medium text-stone-700 transition-colors"
-            >
-              <span>Open Fullscreen</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+          <div
+            className="inline-flex items-center p-1 rounded-xl bg-stone-200/70 border border-stone-300/60"
+            role="group"
+            aria-label="Select virtual try-on engine"
+          >
+            {TRY_ON_SPACES.map((space) => {
+              const isActive = space.id === activeSpace.id;
+              return (
+                <button
+                  key={space.id}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    setActiveSpaceId(space.id);
+                    if (!space.apiEnabled) setShowStudio(true);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap ${
+                    isActive
+                      ? 'bg-stone-900 text-white shadow-xs font-semibold'
+                      : 'text-stone-700 hover:text-stone-900 hover:bg-white/60'
+                  }`}
+                >
+                  {space.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Clean Embedded Iframe */}
-        <div className="w-full bg-white">
+        <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* 1. Garment */}
+          <div className="rounded-2xl border border-stone-200 p-3 space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              1 · Garment
+            </p>
+            <div className="aspect-[3/4] rounded-xl bg-stone-100 flex items-center justify-center overflow-hidden p-3">
+              {selected?.imageUrl ? (
+                <img
+                  src={garmentPreviewUrl || selected.imageUrl}
+                  alt={selected.name}
+                  className="max-h-full max-w-full object-contain"
+                />
+              ) : (
+                <Shirt className="w-8 h-8 text-stone-300" />
+              )}
+            </div>
+            <p className="text-xs font-medium text-stone-800 truncate">
+              {selected ? `${selected.name} · ${selected.currentColor.name}` : 'None selected'}
+            </p>
+          </div>
+
+          {/* 2. Photo */}
+          <div className="rounded-2xl border border-stone-200 p-3 space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              2 · Your photo
+            </p>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => handlePhotoChosen(e.target.files?.[0])}
+            />
+            <div className="aspect-[3/4] rounded-xl bg-stone-100 border border-dashed border-stone-300 flex items-center justify-center overflow-hidden relative">
+              {personPreviewUrl ? (
+                <>
+                  <img
+                    src={personPreviewUrl}
+                    alt="Your uploaded photo"
+                    className="w-full h-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearPhoto}
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-white/90 hover:bg-white text-stone-700 shadow-xs"
+                    aria-label="Remove photo"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="flex flex-col items-center gap-2 text-stone-500 hover:text-stone-800 transition-colors p-4 text-center"
+                >
+                  <Upload className="w-6 h-6" />
+                  <span className="text-xs font-medium">Upload your photo</span>
+                  <span className="text-[10px] text-stone-400">
+                    Front-facing, one person, plain background works best
+                  </span>
+                </button>
+              )}
+            </div>
+            {personPreviewUrl && (
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="text-xs font-medium text-indigo-700 hover:text-indigo-900"
+              >
+                Replace photo
+              </button>
+            )}
+          </div>
+
+          {/* 3. Result */}
+          <div className="rounded-2xl border border-stone-200 p-3 space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              3 · Result
+            </p>
+            <div className="aspect-[3/4] rounded-xl bg-stone-100 flex items-center justify-center overflow-hidden">
+              {tryOnStatus === 'running' ? (
+                <div className="flex flex-col items-center gap-2 text-stone-500 p-4 text-center">
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                  <span className="text-xs">{tryOnMessage || 'Working…'}</span>
+                </div>
+              ) : resultUrl ? (
+                <img
+                  src={resultUrl}
+                  alt="Virtual try-on result"
+                  className="w-full h-full object-contain bg-white"
+                />
+              ) : (
+                <Wand2 className="w-8 h-8 text-stone-300" />
+              )}
+            </div>
+            {resultUrl && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-stone-500">via {resultEngineLabel}</span>
+                <button
+                  type="button"
+                  onClick={handleDownloadResult}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-700 hover:text-indigo-900"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Save result
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="px-4 pb-4 space-y-3">
+          <button
+            type="button"
+            onClick={handleDressMe}
+            disabled={tryOnStatus === 'running' || !selected || !personFile}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {tryOnStatus === 'running' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Wand2 className="w-4 h-4" />
+            )}
+            <span>{tryOnStatus === 'running' ? 'Dressing you…' : 'Dress Me'}</span>
+          </button>
+
+          {tryOnStatus === 'error' && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{tryOnMessage}</span>
+            </div>
+          )}
+
+          <p className="text-[11px] text-stone-500">
+            Free public Hugging Face models: your photo is sent to the selected Space to generate the
+            result. If one engine is busy, Mirrora automatically tries the next.
+          </p>
+        </div>
+      </section>
+
+      {/* Embedded studio (manual backup) */}
+      <section className="rounded-3xl bg-white border border-stone-200 shadow-xs overflow-hidden">
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-stone-50/70">
+          <button
+            type="button"
+            onClick={() => setShowStudio((v) => !v)}
+            className="text-xs font-semibold text-stone-800 hover:text-stone-950"
+            aria-expanded={showStudio}
+          >
+            {showStudio ? 'Hide' : 'Show'} embedded {activeSpace.label} studio (manual backup)
+          </button>
+          {showStudio && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIframeReloadKey((prev) => prev + 1)}
+                className="p-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-stone-600 transition-colors"
+                title="Reload embedded studio"
+                aria-label="Reload embedded studio"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <a
+                href={activeSpace.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-xs font-medium text-stone-700 transition-colors"
+              >
+                <span>Open Fullscreen</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          )}
+        </div>
+
+        {showStudio && (
           <iframe
             key={`${activeSpace.id}-${iframeReloadKey}`}
             src={activeSpace.url}
             title={`${activeSpace.label} Virtual Try-On`}
             className="w-full h-[780px] border-0 block"
             allow="camera; microphone; clipboard-read; clipboard-write; fullscreen"
-            loading="eager"
+            loading="lazy"
           />
-        </div>
+        )}
       </section>
     </div>
   );
