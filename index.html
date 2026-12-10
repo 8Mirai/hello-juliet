@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Anywear checks which site is embedding it, so always send the origin as the referrer. -->
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <title>MIRRORA — Smart Virtual Clothing Mirror</title>
     <meta name="description" content="Smart virtual clothing mirror with 3D garment exploration, realistic color customization, user body measurement profiles, and virtual mirror fitting preview." />
     <meta property="og:title" content="MIRRORA — Smart Virtual Clothing Mirror" />
@@ -16,7 +18,29 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <script src="https://anywear.decart.ai/widget/latest/anywear.js?domain=mirrora-smart-virtual-clothing-mirror.ai.studio" async></script>
+
+    <!--
+      Real Anywear (Decart) live-camera try-on widget.
+
+      The script takes a `domain=` parameter that tells Anywear which site is embedding it.
+      It used to be hard-coded to the Google AI Studio host, so on Vercel the widget's iframe
+      was served for the wrong domain and the browser showed "anywear.decart.ai refused to
+      connect". The domain is now taken from the page that is actually loading it
+      (e.g. mirrora-rust.vercel.app), so the same file works on any host.
+    -->
+    <script>
+      (function () {
+        var domain = window.location.hostname;
+        var s = document.createElement('script');
+        s.src =
+          'https://anywear.decart.ai/widget/latest/anywear.js?domain=' +
+          encodeURIComponent(domain);
+        s.async = true;
+        s.onerror = function () {
+          console.warn('[Mirrora] Anywear widget script failed to load for domain', domain);
+        };
+        document.body.appendChild(s);
+      })();
+    </script>
   </body>
 </html>
-
