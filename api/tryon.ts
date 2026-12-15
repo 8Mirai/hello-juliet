@@ -285,12 +285,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             `${currentEngine} (attempt ${attempt})`
           );
 
-          return res.status(200).json({
+         return res.status(200).json({
+            success: true,
+            ok: true,
             image: outputUrl,
+            imageUrl: outputUrl,
+            result: outputUrl,
             resultImage: outputUrl,
+            output: outputUrl,
+            outputUrl: outputUrl,
+            generatedImage: outputUrl,
             url: outputUrl,
+            data: outputUrl,
             usedEngine: currentEngine,
-          });
+       });
         } catch (err: any) {
           const msg = err?.message || String(err);
           errors.push(`${currentEngine}#${attempt}: ${msg}`);
