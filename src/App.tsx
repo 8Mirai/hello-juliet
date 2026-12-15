@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { WelcomeModal } from './components/WelcomeModal';
 import React, { useState, useEffect } from 'react';
 import { BodyMeasurements, GarmentItem, HistoryEntry, NavigationTab } from './types';
 import { StorageService, DEFAULT_MEASUREMENTS } from './services/storage';
@@ -120,6 +121,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8F8F7] text-[#18181B] flex flex-col justify-between selection:bg-stone-200">
+      <WelcomeModal />
       {/* Top Application Header */}
       <header className="sticky top-0 z-40 bg-[#F8F8F7]/90 backdrop-blur-md border-b border-stone-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
